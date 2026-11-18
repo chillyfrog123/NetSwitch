@@ -18,7 +18,7 @@ jobs:
       - name: Smoke-test published service in isolated simulation
         shell: pwsh
         run: ./scripts/smoke-published.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: NetSwitch-Windows-x64
