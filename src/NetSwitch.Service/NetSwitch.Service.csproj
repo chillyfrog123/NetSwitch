@@ -5,6 +5,6 @@
     <ProjectReference Include="../NetSwitch.Networking/NetSwitch.Networking.csproj" />
     <ProjectReference Include="../NetSwitch.Storage/NetSwitch.Storage.csproj" />
     <ProjectReference Include="../NetSwitch.IPC/NetSwitch.IPC.csproj" />
-    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="11.0.0" />
   </ItemGroup>
 </Project>
