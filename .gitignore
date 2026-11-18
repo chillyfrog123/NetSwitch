@@ -10,3 +10,5 @@ TestResults/
 *.db-shm
 *.db-wal
 .dotnet/
+work/
+outputs/

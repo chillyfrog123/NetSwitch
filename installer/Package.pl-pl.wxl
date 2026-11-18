@@ -1,0 +1,12 @@
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="pl-pl" Codepage="1250">
+  <String Id="ProductLanguage" Value="1045" /><String Id="PackageCodepage" Value="1250" />
+  <String Id="SetupTitle" Value="Instalator NetSwitch [ProductVersion]" />
+  <String Id="InstallDescription" Value="Zainstaluj NetSwitch na tym komputerze. Zostanie zainstalowany panel i usługa działająca w tle. Zmiany konfiguracji sieci wymagają osobnej zgody administratora." />
+  <String Id="UpdateDescription" Value="Na komputerze jest starsza wersja NetSwitch. Wybierz Aktualizuj, aby zastąpić aplikację i usługę wersją [ProductVersion]. Usługa zostanie zatrzymana na czas aktualizacji i ponownie uruchomiona." />
+  <String Id="PreservationText" Value="Profile, historia, zarejestrowane karty, uprawnienia, oczekujące odzyskiwanie, ustawienia i własne tłumaczenia zostają zachowane podczas aktualizacji, naprawy i usuwania." />
+  <String Id="MaintenanceTitle" Value="Zarządzaj NetSwitch" />
+  <String Id="MaintenanceDescription" Value="Ta wersja NetSwitch jest już zainstalowana. Napraw pliki aplikacji lub usuń aplikację i usługę. Zapisane dane pozostaną na komputerze." />
+  <String Id="InstallButton" Value="&amp;Zainstaluj" /><String Id="UpdateButton" Value="&amp;Aktualizuj" /><String Id="RepairButton" Value="&amp;Napraw" /><String Id="RemoveButton" Value="&amp;Usuń" /><String Id="CancelButton" Value="Anuluj" />
+  <String Id="UnsupportedWindows" Value="NetSwitch wymaga Windows 10/11 x64. Nie udało się potwierdzić wersji i architektury systemu w rejestrze." />
+  <String Id="DowngradeError" Value="Zainstalowana jest nowsza wersja NetSwitch. Użyj jej instalatora, aby ją naprawić lub usunąć." />
+</WixLocalization>

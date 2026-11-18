@@ -1,8 +1,15 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="NetSwitch" Manufacturer="NetSwitch contributors" Version="0.1.0" UpgradeCode="81050C52-7CE0-4A34-AE61-1D04B0EA6DA3" Scope="perMachine" InstallerVersion="500" Compressed="yes">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of NetSwitch is already installed." />
+  <Package Name="NetSwitch" Manufacturer="NetSwitch contributors" Version="$(NetSwitchVersion)" UpgradeCode="81050C52-7CE0-4A34-AE61-1D04B0EA6DA3" Scope="perMachine" InstallerVersion="500" Compressed="yes" Language="!(loc.ProductLanguage)" Codepage="!(loc.PackageCodepage)">
+    <MajorUpgrade DowngradeErrorMessage="!(loc.DowngradeError)" Schedule="afterInstallInitialize" IgnoreLanguage="yes" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
-    <Launch Condition="VersionNT64 AND (WindowsBuild &gt;= 10240)" Message="NetSwitch requires Windows 10/11 x64." />
+    <!-- MSI compatibility properties can report Windows 8.1 on Windows 10/11. Search the native registry instead. -->
+    <Property Id="NETSWITCH_OS_MAJOR" Secure="yes"><RegistrySearch Id="SearchNativeOsMajor" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentMajorVersionNumber" Type="raw" Bitness="always64" /></Property>
+    <Property Id="NETSWITCH_OS_MINOR" Secure="yes"><RegistrySearch Id="SearchNativeOsMinor" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentMinorVersionNumber" Type="raw" Bitness="always64" /></Property>
+    <Property Id="NETSWITCH_OS_BUILD" Secure="yes"><RegistrySearch Id="SearchNativeOsBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" Bitness="always64" /></Property>
+    <Property Id="NETSWITCH_OS_TYPE" Secure="yes"><RegistrySearch Id="SearchNativeOsType" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="InstallationType" Type="raw" Bitness="always64" /></Property>
+    <Property Id="NETSWITCH_OS_ARCH" Secure="yes"><RegistrySearch Id="SearchNativeOsArchitecture" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Session Manager\Environment" Name="PROCESSOR_ARCHITECTURE" Type="raw" Bitness="always64" /></Property>
+    <Launch Condition="Installed OR (VersionNT64 AND MsiNTProductType = 1 AND NETSWITCH_OS_MAJOR = &quot;#10&quot; AND NETSWITCH_OS_MINOR = &quot;#0&quot; AND NETSWITCH_OS_BUILD AND NETSWITCH_OS_BUILD &gt;= 10240 AND NETSWITCH_OS_TYPE = &quot;Client&quot; AND NETSWITCH_OS_ARCH = &quot;AMD64&quot;)" Message="!(loc.UnsupportedWindows)" />
+    <UIRef Id="NetSwitchUI" />
     <StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALLFOLDER" Name="NetSwitch"><Directory Id="AppFolder" Name="App" /><Directory Id="ServiceFolder" Name="Service" /></Directory></StandardDirectory>
     <StandardDirectory Id="CommonAppDataFolder"><Directory Id="DataFolder" Name="NetSwitch" /></StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder"><Directory Id="NetSwitchStartMenu" Name="NetSwitch" /></StandardDirectory>

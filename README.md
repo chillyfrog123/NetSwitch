@@ -4,7 +4,7 @@ Open-source Windows 10/11 x64 network profile manager. WPF dashboard and tray, a
 service, authenticated named pipes, SQLite, English/Polish translations, and a WiX installer.
 MIT © 2026 NetSwitch contributors.
 
-**Status: functional 0.1.0 development preview.** Automated tests and the running dashboard use
+**Status: functional 0.1.1 development preview.** Automated tests and the running dashboard use
 isolated simulation. Native configuration code is implemented but has not been executed against
 real adapters. MSI installation/uninstallation, reboot behavior and actual DHCP/IPv6 rollback
 require [disposable-VM acceptance](docs/vm-acceptance.md) before a stable release. No host network
@@ -21,10 +21,30 @@ dotnet test NetSwitch.sln -c Release
 ```
 
 Packaging publishes self-contained x64 dashboard/service applications and builds
-`artifacts/installer/NetSwitch-0.1.0-win-x64.msi`; it does not install anything. WiX is restored as
+`artifacts/installer/NetSwitch-0.1.1-win-x64.msi`; it does not install anything. WiX is restored as
 an SDK package. Published runtimes and SQLite dependencies are pinned; update them regularly.
 CI builds/tests/packages on Windows, and version tags create a **draft** release for review.
-This folder is a new local Git repository; no GitHub repository or release was published.
+Source and releases belong to [chillyfrog123/NetSwitch](https://github.com/chillyfrog123/NetSwitch).
+The repository is currently private; access requires an authorized signed-in GitHub account.
+
+## Updates and upgrading
+
+The Settings tab offers optional automatic checks, Check now and Open GitHub releases. A newer
+stable release prompts once per version; the download action opens its GitHub page in your browser.
+There is no automatic MSI download or execution. Disabling automatic checks prevents their requests.
+Language and update preferences are saved together under `%LOCALAPPDATA%\NetSwitch`.
+
+**Private repository limitation:** anonymous GitHub API requests cannot see private releases.
+Automatic checks stay quiet when release access is unavailable. Manual checks explain the issue,
+and Open GitHub releases opens the browser where you can sign in. No personal GitHub token is
+included in the application. Public anonymous update detection will work if the repository later
+becomes public.
+
+Run a newer MSI to update an existing installation. It detects the same product family and offers
+Update while retaining ProgramData SQLite profiles, history, enrollment, controllers, last selection,
+pending recovery state, service configuration and per-user settings/translations. Same-version
+installation offers maintenance; older versions cannot replace newer ones. Binary replacement
+stops/restarts the service; full native upgrade lifecycle acceptance remains a VM test.
 
 ## Try the safe preview
 

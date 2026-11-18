@@ -1,0 +1,12 @@
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="en-us" Codepage="1252">
+  <String Id="ProductLanguage" Value="1033" /><String Id="PackageCodepage" Value="1252" />
+  <String Id="SetupTitle" Value="NetSwitch [ProductVersion] Setup" />
+  <String Id="InstallDescription" Value="Install NetSwitch on this computer. The dashboard and background service will be installed. Live network changes require separate administrator opt-in." />
+  <String Id="UpdateDescription" Value="An earlier version of NetSwitch is installed. Choose Update to replace the application and service with version [ProductVersion]. The running service will stop during the update and restart afterward." />
+  <String Id="PreservationText" Value="Your profiles, history, enrolled adapters, controller permissions, pending recovery, settings and custom translations are preserved during update, repair and removal." />
+  <String Id="MaintenanceTitle" Value="Maintain NetSwitch" />
+  <String Id="MaintenanceDescription" Value="This version of NetSwitch is already installed. Repair the application files or remove the application and service. Your saved data stays on this computer." />
+  <String Id="InstallButton" Value="&amp;Install" /><String Id="UpdateButton" Value="&amp;Update" /><String Id="RepairButton" Value="&amp;Repair" /><String Id="RemoveButton" Value="&amp;Remove" /><String Id="CancelButton" Value="Cancel" />
+  <String Id="UnsupportedWindows" Value="NetSwitch requires Windows 10/11 x64. Windows version and architecture could not be confirmed from the system registry." />
+  <String Id="DowngradeError" Value="A newer version of NetSwitch is already installed. Use that version's installer to repair or remove it." />
+</WixLocalization>

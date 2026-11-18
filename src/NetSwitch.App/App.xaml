@@ -11,7 +11,7 @@
     <Style TargetType="DataGridColumnHeader"><Setter Property="Background" Value="#223650" /><Setter Property="Foreground" Value="#B8CEE7" /><Setter Property="Padding" Value="10" /><Setter Property="BorderThickness" Value="0" /></Style>
     <Style TargetType="DataGridCell"><Setter Property="Padding" Value="8" /><Setter Property="BorderThickness" Value="0" /></Style>
     <Style TargetType="TabControl"><Setter Property="Background" Value="#142239" /><Setter Property="BorderThickness" Value="0" /></Style>
-    <Style TargetType="TabItem"><Setter Property="Padding" Value="18,10" /><Setter Property="Foreground" Value="#0B1423" /></Style>
+    <Style TargetType="TabItem"><Setter Property="Padding" Value="18,10" /><Setter Property="Foreground" Value="#0B1423" /><Setter Property="HeaderTemplate"><Setter.Value><DataTemplate><TextBlock Text="{Binding}" Foreground="#0B1423" /></DataTemplate></Setter.Value></Setter></Style>
     <Style TargetType="CheckBox"><Setter Property="Foreground" Value="#E5EDF8" /><Setter Property="Margin" Value="0,8" /></Style>
   </Application.Resources>
 </Application>

@@ -12,6 +12,11 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Verify tag matches application version
+        shell: pwsh
+        run: |
+          $version = dotnet msbuild src/NetSwitch.Core/NetSwitch.Core.csproj -getProperty:Version
+          if ($LASTEXITCODE -ne 0 -or $env:GITHUB_REF_NAME -ne "v$($version.Trim())") { throw 'Release tag must match Directory.Build.props Version.' }
       - shell: pwsh
         run: ./scripts/build.ps1 -Package
       - shell: pwsh
@@ -20,4 +25,11 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME ./artifacts/installer/*.msi --draft --title "NetSwitch $env:GITHUB_REF_NAME" --notes "Windows x64 preview. See docs/vm-acceptance.md before enabling live changes. Unsigned installer."
+        run: |
+          $notes = "docs/releases/$env:GITHUB_REF_NAME.md"
+          $files = @(Get-ChildItem artifacts/installer/*.msi | Select-Object -ExpandProperty FullName)
+          if (Test-Path -LiteralPath $notes) {
+            gh release create $env:GITHUB_REF_NAME @files --draft --title "NetSwitch $env:GITHUB_REF_NAME" --notes-file $notes
+          } else {
+            gh release create $env:GITHUB_REF_NAME @files --draft --title "NetSwitch $env:GITHUB_REF_NAME" --notes 'Windows x64 preview. See docs/vm-acceptance.md before enabling live changes. Unsigned installer.'
+          }

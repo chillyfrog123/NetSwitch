@@ -1,0 +1,53 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <UI Id="NetSwitchUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="13" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="11" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="ARPNOMODIFY" Value="1" />
+      <DialogRef Id="ErrorDlg" /><DialogRef Id="FatalError" /><DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" /><DialogRef Id="PrepareDlg" /><DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" /><DialogRef Id="UserExit" /><DialogRef Id="ExitDialog" />
+      <DialogRef Id="OutOfDiskDlg" />
+
+      <Dialog Id="NetSwitchWelcomeDlg" Width="390" Height="270" Title="!(loc.SetupTitle)">
+        <Control Id="Title" Type="Text" X="20" Y="20" Width="350" Height="25" Text="{\WixUI_Font_Bigger}!(loc.SetupTitle)" NoPrefix="yes" />
+        <Control Id="InstallDescription" Type="Text" X="20" Y="65" Width="350" Height="80" Text="!(loc.InstallDescription)" NoPrefix="yes" Hidden="yes" ShowCondition="NOT WIX_UPGRADE_DETECTED" />
+        <Control Id="UpdateDescription" Type="Text" X="20" Y="65" Width="350" Height="100" Text="!(loc.UpdateDescription)" NoPrefix="yes" Hidden="yes" ShowCondition="WIX_UPGRADE_DETECTED" />
+        <Control Id="Preservation" Type="Text" X="20" Y="175" Width="350" Height="45" Text="!(loc.PreservationText)" NoPrefix="yes" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="231" Width="390" Height="0" />
+        <Control Id="Install" Type="PushButton" X="200" Y="242" Width="80" Height="19" Text="!(loc.InstallButton)" ElevationShield="yes" Default="yes" Hidden="yes" Disabled="yes" ShowCondition="NOT WIX_UPGRADE_DETECTED" EnableCondition="NOT WIX_UPGRADE_DETECTED" DefaultCondition="NOT WIX_UPGRADE_DETECTED">
+          <Publish Event="EndDialog" Value="Return" Condition="OutOfDiskSpace &lt;&gt; 1" />
+          <Publish Event="SpawnDialog" Value="OutOfDiskDlg" Condition="OutOfDiskSpace = 1" />
+        </Control>
+        <Control Id="Update" Type="PushButton" X="200" Y="242" Width="80" Height="19" Text="!(loc.UpdateButton)" ElevationShield="yes" Default="yes" Hidden="yes" Disabled="yes" ShowCondition="WIX_UPGRADE_DETECTED" EnableCondition="WIX_UPGRADE_DETECTED" DefaultCondition="WIX_UPGRADE_DETECTED">
+          <Publish Property="WixUI_InstallMode" Value="Update" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" Condition="OutOfDiskSpace &lt;&gt; 1" />
+          <Publish Event="SpawnDialog" Value="OutOfDiskDlg" Order="3" Condition="OutOfDiskSpace = 1" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="290" Y="242" Width="80" Height="19" Text="!(loc.CancelButton)" Cancel="yes"><Publish Event="EndDialog" Value="Exit" /></Control>
+      </Dialog>
+
+      <Dialog Id="NetSwitchMaintenanceDlg" Width="390" Height="270" Title="!(loc.SetupTitle)">
+        <Control Id="Title" Type="Text" X="20" Y="20" Width="350" Height="25" Text="{\WixUI_Font_Bigger}!(loc.MaintenanceTitle)" NoPrefix="yes" />
+        <Control Id="Description" Type="Text" X="20" Y="65" Width="350" Height="65" Text="!(loc.MaintenanceDescription)" NoPrefix="yes" />
+        <Control Id="Preservation" Type="Text" X="20" Y="150" Width="350" Height="60" Text="!(loc.PreservationText)" NoPrefix="yes" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="231" Width="390" Height="0" />
+        <Control Id="Repair" Type="PushButton" X="110" Y="242" Width="80" Height="19" Text="!(loc.RepairButton)" ElevationShield="yes" Default="yes">
+          <Publish Property="WixUI_InstallMode" Value="Repair" Order="1" /><Publish Event="ReinstallMode" Value="ecmus" Order="2" /><Publish Event="Reinstall" Value="All" Order="3" /><Publish Event="EndDialog" Value="Return" Order="4" />
+        </Control>
+        <Control Id="Remove" Type="PushButton" X="200" Y="242" Width="80" Height="19" Text="!(loc.RemoveButton)" ElevationShield="yes">
+          <Publish Property="WixUI_InstallMode" Value="Remove" Order="1" /><Publish Event="Remove" Value="All" Order="2" /><Publish Event="EndDialog" Value="Return" Order="3" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="290" Y="242" Width="80" Height="19" Text="!(loc.CancelButton)" Cancel="yes"><Publish Event="EndDialog" Value="Exit" /></Control>
+      </Dialog>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+      <InstallUISequence>
+        <Show Dialog="NetSwitchWelcomeDlg" After="CostFinalize" Condition="NOT Installed" />
+        <Show Dialog="NetSwitchMaintenanceDlg" After="NetSwitchWelcomeDlg" Condition="Installed AND NOT RESUME AND NOT Preselected" />
+      </InstallUISequence>
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+</Wix>

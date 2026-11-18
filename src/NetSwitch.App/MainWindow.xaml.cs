@@ -9,6 +9,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using NetSwitch.Core;
 using NetSwitch.IPC;
+using NetSwitch.App.Updates;
 using Forms = System.Windows.Forms;
 
 namespace NetSwitch.App;
@@ -30,6 +31,13 @@ public partial class MainWindow : Window
     private bool _syncFields;
     private bool _fieldsDirty;
     private readonly TrafficTracker _traffic = new();
+    private readonly GitHubReleaseSource _releaseSource = new();
+    private readonly UpdateCoordinator _updates;
+    private readonly DispatcherTimer _updateTimer;
+    private bool _updateSettingsReady;
+    private bool _checkingUpdate;
+    private StableRelease? _availableUpdate;
+    private string? _updateStatusKey;
 
     public MainWindow(PipeClient client, Localization localization, bool simulation, string pipe)
     {
@@ -37,7 +45,11 @@ public partial class MainWindow : Window
         _l = localization;
         _simulation = simulation;
         _pipe = pipe;
+        _updates = new(_releaseSource, _l.Settings, _l.Save, AppVersion.Current);
         InitializeComponent();
+        AutomaticUpdates.IsChecked = _l.Settings.AutomaticUpdateChecks;
+        _updateSettingsReady = true;
+        RefreshUpdateLabels();
         LanguagePicker.ItemsSource = _l.Languages;
         LanguagePicker.SelectedValue = _l.Settings.Language;
         ModeText.Text = _l["Connecting"];
@@ -52,7 +64,15 @@ public partial class MainWindow : Window
         BuildTray();
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _timer.Tick += async (_, _) => await RefreshAsync();
-        Loaded += async (_, _) => { await RefreshAsync(); _timer.Start(); };
+        _updateTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(24) };
+        _updateTimer.Tick += async (_, _) => await CheckForUpdatesAsync(manual: false);
+        Loaded += async (_, _) =>
+        {
+            await RefreshAsync();
+            _timer.Start();
+            _updateTimer.Start();
+            await CheckForUpdatesAsync(manual: false);
+        };
     }
 
     private async Task RefreshAsync()
@@ -293,6 +313,80 @@ public partial class MainWindow : Window
         if (_tray is not null) BuildTray();
         if (_status is not null) ShowStatus(_status, sampleTraffic: false);
         ConnectionText.Text = _l["Connection"] + ": " + _pipe;
+        RefreshUpdateLabels();
+    }
+    private void RefreshUpdateLabels()
+    {
+        CurrentVersionText.Text = string.Format(_l["CurrentVersion"], AppVersion.Current);
+        if (_updateStatusKey is not null)
+            UpdateStatusText.Text = _updateStatusKey == "Update.Available" && _availableUpdate is not null
+                ? string.Format(_l[_updateStatusKey], _availableUpdate.Version) : _l[_updateStatusKey];
+    }
+    private async void AutomaticUpdatesChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_updateSettingsReady) return;
+        bool enabled = AutomaticUpdates.IsChecked == true;
+        try
+        {
+            _updates.SetAutomaticChecks(enabled);
+            _updateStatusKey = enabled ? "Update.Enabled" : "Update.Disabled";
+            RefreshUpdateLabels();
+            if (enabled) await CheckForUpdatesAsync(manual: false);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            UpdateStatusText.Text = _l["Update.SettingsFailed"] + " " + error.Message;
+        }
+    }
+    private async void CheckUpdatesClick(object sender, RoutedEventArgs e) => await CheckForUpdatesAsync(manual: true);
+    private async Task CheckForUpdatesAsync(bool manual)
+    {
+        if (_checkingUpdate || _stop.IsCancellationRequested) return;
+        _checkingUpdate = true;
+        CheckUpdatesButton.IsEnabled = false;
+        if (manual) { _updateStatusKey = "Update.Checking"; RefreshUpdateLabels(); }
+        try
+        {
+            var result = await _updates.CheckAsync(manual, _stop.Token);
+            if (_stop.IsCancellationRequested) return;
+            if (result.Release is not null)
+            {
+                _availableUpdate = result.Release;
+                OpenUpdateButton.Visibility = Visibility.Visible;
+            }
+            if (manual || result.Status == UpdateStatus.Available)
+            {
+                _updateStatusKey = "Update." + result.Status;
+                RefreshUpdateLabels();
+            }
+            if (result.ShouldPrompt && _availableUpdate is not null && (manual || _l.Settings.AutomaticUpdateChecks))
+            {
+                // The prompt asks only to open a verified GitHub web page. Nothing is downloaded here.
+                var answer = MessageBox.Show(this, string.Format(_l["UpdatePrompt"], _availableUpdate.Version, AppVersion.Current),
+                    _l["UpdatePromptTitle"], MessageBoxButton.YesNo, MessageBoxImage.Information);
+                if (answer == MessageBoxResult.Yes) OpenReleasePage(_availableUpdate.Page);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (manual) UpdateStatusText.Text = _l["Update.SettingsFailed"] + " " + error.Message;
+        }
+        finally
+        {
+            _checkingUpdate = false;
+            CheckUpdatesButton.IsEnabled = true;
+        }
+    }
+    private void OpenUpdateClick(object sender, RoutedEventArgs e) => OpenReleasePage(_availableUpdate?.Page ?? GitHubReleaseSource.LatestPage);
+    private void OpenReleasesClick(object sender, RoutedEventArgs e) => OpenReleasePage(GitHubReleaseSource.LatestPage);
+    private void OpenReleasePage(Uri page)
+    {
+        if (!GitHubReleaseSource.IsTrustedReleasePage(page)) { UpdateStatusText.Text = _l["Update.InvalidResponse"]; return; }
+        try { Process.Start(new ProcessStartInfo(page.AbsoluteUri) { UseShellExecute = true }); }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+        {
+            UpdateStatusText.Text = _l["Update.BrowserFailed"] + " " + error.Message;
+        }
     }
     private void BuildTray()
     {
@@ -333,7 +427,9 @@ public partial class MainWindow : Window
     {
         _quit = true;
         _timer.Stop();
+        _updateTimer.Stop();
         _stop.Cancel();
+        _releaseSource.Dispose();
         _tray.Visible = false;
         _tray.Dispose();
         Application.Current.Shutdown();

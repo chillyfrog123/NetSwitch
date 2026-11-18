@@ -6,12 +6,12 @@ using System.Windows;
 namespace NetSwitch.App;
 
 public sealed record LanguageChoice(string Code, string Name);
-public sealed class UserSettings { public string Language { get; set; } = "auto"; }
 
 public sealed class Localization
 {
     private readonly Dictionary<string, Dictionary<string, string>> _catalogs = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, string> _active = [];
+    private readonly SettingsStore _settingsStore = new(Path.Combine(UserFolder, "settings.json"));
     public UserSettings Settings { get; }
     public static string UserFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NetSwitch");
     public string this[string key] => _active.GetValueOrDefault(key) ?? _catalogs.GetValueOrDefault("en")?.GetValueOrDefault(key) ?? key;
@@ -20,8 +20,7 @@ public sealed class Localization
     {
         LoadFolder(Path.Combine(AppContext.BaseDirectory, "Translations"));
         LoadFolder(Path.Combine(UserFolder, "Translations"));
-        try { Settings = JsonSerializer.Deserialize<UserSettings>(File.ReadAllText(Path.Combine(UserFolder, "settings.json"))) ?? new(); }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { Settings = new(); }
+        Settings = _settingsStore.Load();
     }
 
     private void LoadFolder(string folder)
@@ -66,9 +65,5 @@ public sealed class Localization
         Settings.Language = language;
     }
 
-    public void Save()
-    {
-        Directory.CreateDirectory(UserFolder);
-        File.WriteAllText(Path.Combine(UserFolder, "settings.json"), JsonSerializer.Serialize(Settings));
-    }
+    public void Save() => _settingsStore.Save(Settings);
 }

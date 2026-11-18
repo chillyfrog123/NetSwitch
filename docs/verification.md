@@ -1,4 +1,7 @@
-# Verification — 18 November 2026
+# Initial 0.1.0 verification — 18 November 2026
+
+This historical report describes the initial preview. See `verification-v0.1.1.md` for the installer
+and update-notification follow-up, including its GitHub release status.
 
 Environment: Windows x64 (build 26200), workspace-local .NET SDK 10.0.100. Host .NET 9 was
 insufficient for the selected .NET 10 target, so the newer SDK was installed only under the

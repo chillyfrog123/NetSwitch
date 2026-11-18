@@ -17,7 +17,11 @@ try {
             Copy-Item -Path 'licenses/*' -Destination "artifacts/publish/$($item[1])/licenses" -Recurse -Force
             Copy-Item -LiteralPath LICENSE,THIRD-PARTY-NOTICES.md -Destination "artifacts/publish/$($item[1])" -Force
         }
-        & $DotNet build installer/NetSwitch.Installer.wixproj -c Release -o artifacts/installer
+        # Rebind every published payload; incremental WiX tracking can retain a previous publish directory.
+        & $DotNet build installer/NetSwitch.Installer.wixproj -c Release -t:Rebuild -o artifacts/installer
         if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
+        $version = & $DotNet msbuild src/NetSwitch.Core/NetSwitch.Core.csproj -getProperty:Version
+        if ($LASTEXITCODE -ne 0) { throw 'Could not determine package version.' }
+        & "$PSScriptRoot/test-installer.ps1" -PackagePath "artifacts/installer/NetSwitch-$($version.Trim())-win-x64.msi" -ExpectedVersion $version.Trim()
     }
 } finally { Pop-Location }
