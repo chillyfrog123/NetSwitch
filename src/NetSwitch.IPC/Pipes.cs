@@ -10,7 +10,9 @@ public sealed class PipeClient
 {
     private readonly string _name;
     private readonly bool _simulation;
-    internal const PipeAccessRights ClientRights = PipeAccessRights.ReadData | PipeAccessRights.WriteData |
+    // CreateFile requires ReadAttributes even for explicitly requested pipe data access.
+    // Keep individual rights so clients never receive CreateNewInstance.
+    internal const PipeAccessRights ClientRights = PipeAccessRights.ReadData | PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes |
         PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize;
 
     public PipeClient(string pipeName = PipeNames.Default, bool simulation = false)

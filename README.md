@@ -4,7 +4,7 @@ Open-source Windows 10/11 x64 network profile manager. WPF dashboard and tray, a
 service, authenticated named pipes, SQLite, English/Polish translations, and a WiX installer.
 MIT © 2026 NetSwitch contributors.
 
-**Status: functional 0.1.1 development preview.** Automated tests and the running dashboard use
+**Status: functional 0.1.2 development preview.** Automated tests and the running dashboard use
 isolated simulation. Native configuration code is implemented but has not been executed against
 real adapters. MSI installation/uninstallation, reboot behavior and actual DHCP/IPv6 rollback
 require [disposable-VM acceptance](docs/vm-acceptance.md) before a stable release. No host network
@@ -21,13 +21,18 @@ dotnet test NetSwitch.sln -c Release
 ```
 
 Packaging publishes self-contained x64 dashboard/service applications and builds
-`artifacts/installer/NetSwitch-0.1.1-win-x64.msi`; it does not install anything. WiX is restored as
+`artifacts/installer/NetSwitch-0.1.2-win-x64.msi`; it does not install anything. WiX is restored as
 an SDK package. Published runtimes and SQLite dependencies are pinned; update them regularly.
 CI builds/tests/packages on Windows, and version tags create a **draft** release for review.
 Source and releases belong to [chillyfrog123/NetSwitch](https://github.com/chillyfrog123/NetSwitch).
 The repository is currently private; access requires an authorized signed-in GitHub account.
 
 ## Updates and upgrading
+
+Version 0.1.2 fixes the installed dashboard's connection to the LocalSystem service. Version 0.1.1
+omitted a Windows-required pipe access flag, so the service could be running while the dashboard
+reported access denied. Install 0.1.2 over 0.1.1 to replace both components; rebooting 0.1.1 does not
+repair its permissions. The normal upgrade stops/restarts the service and preserves saved data.
 
 The Settings tab offers optional automatic checks, Check now and Open GitHub releases. A newer
 stable release prompts once per version; the download action opens its GitHub page in your browser.

@@ -2,6 +2,9 @@ using System.Buffers.Binary;
 using System.Text.Json;
 using System.Security;
 using System.Security.Principal;
+using System.IO.Pipes;
+using System.Reflection;
+using System.Security.AccessControl;
 using NetSwitch.IPC;
 using Xunit;
 
@@ -104,5 +107,50 @@ public sealed class ProtocolTests
         stop.Cancel();
         await running;
         Assert.Equal(0, requests);
+    }
+
+    [Fact]
+    public async Task Ordinary_client_connects_using_only_the_production_authenticated_users_grant()
+    {
+        // Unlike simulation's owner FullControl rule, this ACL exercises the installed service's
+        // client grant. The owner receives only implicit READ_CONTROL/WRITE_DAC, not ReadAttributes.
+        // A user-owned test pipe allows this regression to run without a LocalSystem helper.
+        var field = typeof(PipeClient).GetField("ClientRights", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(field);
+        var rights = (PipeAccessRights)field.GetRawConstantValue()!;
+        Assert.Equal((PipeAccessRights)0, rights & PipeAccessRights.CreateNewInstance);
+        var security = new PipeSecurity();
+        security.SetAccessRuleProtection(true, false);
+        security.SetOwner(WindowsIdentity.GetCurrent().User!);
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Deny));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            rights, AccessControlType.Allow));
+        string name = "NetSwitch.ClientGrant." + Guid.NewGuid().ToString("N");
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var server = NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, security);
+        Task serving = EchoStatusAsync(server, stop.Token);
+        try
+        {
+            var response = await new PipeClient(name, simulation: true).SendAsync(new("status"), stop.Token);
+            Assert.True(response.Success);
+            await serving;
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await serving; } catch (OperationCanceledException) { }
+        }
+
+        static async Task EchoStatusAsync(NamedPipeServerStream pipe, CancellationToken token)
+        {
+            await pipe.WaitForConnectionAsync(token);
+            var request = await JsonFrame.ReadAsync<ServiceRequest>(pipe, token);
+            Assert.Equal("status", request.Command);
+            await JsonFrame.WriteAsync(pipe, new ServiceResponse(true), token);
+        }
     }
 }
