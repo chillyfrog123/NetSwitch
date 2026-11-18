@@ -1,0 +1,27 @@
+name: Build and test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build, test and package (simulation tests only)
+        shell: pwsh
+        run: ./scripts/build.ps1 -Package
+      - name: Smoke-test published service in isolated simulation
+        shell: pwsh
+        run: ./scripts/smoke-published.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NetSwitch-Windows-x64
+          path: |
+            artifacts/installer/*.msi
+            artifacts/test-results/*.trx

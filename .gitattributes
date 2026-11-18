@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.msi binary
+*.zip binary
+*.png binary

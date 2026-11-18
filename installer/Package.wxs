@@ -1,0 +1,36 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="NetSwitch" Manufacturer="NetSwitch contributors" Version="0.1.0" UpgradeCode="81050C52-7CE0-4A34-AE61-1D04B0EA6DA3" Scope="perMachine" InstallerVersion="500" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of NetSwitch is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Launch Condition="VersionNT64 AND (WindowsBuild &gt;= 10240)" Message="NetSwitch requires Windows 10/11 x64." />
+    <StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALLFOLDER" Name="NetSwitch"><Directory Id="AppFolder" Name="App" /><Directory Id="ServiceFolder" Name="Service" /></Directory></StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder"><Directory Id="DataFolder" Name="NetSwitch" /></StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder"><Directory Id="NetSwitchStartMenu" Name="NetSwitch" /></StandardDirectory>
+    <ComponentGroup Id="ApplicationFiles" Directory="AppFolder">
+      <Component Id="ApplicationExecutable" Bitness="always64" Guid="3F9D2333-AE99-4F4D-81B5-095A49B70554">
+        <File Id="DashboardExe" Source="$(AppPublishDir)\NetSwitch.App.exe" KeyPath="yes">
+          <Shortcut Id="DashboardShortcut" Directory="NetSwitchStartMenu" Name="NetSwitch" Advertise="yes" WorkingDirectory="AppFolder" />
+        </File>
+        <RemoveFolder Id="RemoveStartMenu" Directory="NetSwitchStartMenu" On="uninstall" />
+      </Component>
+      <Files Include="$(AppPublishDir)\**"><Exclude Files="$(AppPublishDir)\NetSwitch.App.exe" /></Files>
+    </ComponentGroup>
+    <ComponentGroup Id="ServiceFiles" Directory="ServiceFolder">
+      <Component Id="ServiceExecutable" Bitness="always64" Guid="4E2B8573-5932-4993-B6B8-C7EF1BA9E47A">
+        <File Id="ServiceExe" Source="$(ServicePublishDir)\NetSwitch.Service.exe" KeyPath="yes" />
+        <!-- The upstream SQLite DLL has a version but no language resource. Its lifecycle follows the service. -->
+        <File Id="SqliteNativeDll" Source="$(ServicePublishDir)\e_sqlite3.dll" CompanionFile="ServiceExe" />
+        <ServiceInstall Id="InstallService" Name="NetSwitch" DisplayName="NetSwitch Network Manager" Description="Enrolled-adapter profile management and monitoring. Live changes require administrator opt-in." Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Arguments="--service" Vital="yes" />
+        <ServiceControl Id="ControlService" Name="NetSwitch" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <Files Include="$(ServicePublishDir)\**"><Exclude Files="$(ServicePublishDir)\NetSwitch.Service.exe" /><Exclude Files="$(ServicePublishDir)\e_sqlite3.dll" /></Files>
+    </ComponentGroup>
+    <ComponentGroup Id="SetupComponents">
+      <Component Id="ProtectedData" Directory="DataFolder" Bitness="always64" Guid="B58611AD-8519-42B0-BB6E-288A383E7817" Permanent="yes">
+        <CreateFolder><PermissionEx Id="DataPermissions" Sddl="O:SYG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" /></CreateFolder>
+        <RegistryValue Root="HKLM" Key="Software\NetSwitch" Name="DataDirectory" Type="string" Value="[DataFolder]" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+    <Feature Id="MainFeature" Title="NetSwitch" Level="1"><ComponentGroupRef Id="ApplicationFiles" /><ComponentGroupRef Id="ServiceFiles" /><ComponentGroupRef Id="SetupComponents" /></Feature>
+  </Package>
+</Wix>

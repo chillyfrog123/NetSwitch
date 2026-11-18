@@ -1,0 +1,9 @@
+<Project Sdk="WixToolset.Sdk/6.0.2">
+  <PropertyGroup>
+    <OutputName>NetSwitch-0.1.0-win-x64</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <AppPublishDir Condition="'$(AppPublishDir)'==''">$(MSBuildThisFileDirectory)..\artifacts\publish\app</AppPublishDir>
+    <ServicePublishDir Condition="'$(ServicePublishDir)'==''">$(MSBuildThisFileDirectory)..\artifacts\publish\service</ServicePublishDir>
+    <DefineConstants>AppPublishDir=$(AppPublishDir);ServicePublishDir=$(ServicePublishDir)</DefineConstants>
+  </PropertyGroup>
+</Project>

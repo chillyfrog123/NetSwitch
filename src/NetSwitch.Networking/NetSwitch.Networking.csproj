@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup><ProjectReference Include="..\NetSwitch.Core\NetSwitch.Core.csproj" /></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="WindowsBackend.ps1" /></ItemGroup>
+</Project>
