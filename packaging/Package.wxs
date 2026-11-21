@@ -1,0 +1,70 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="NetSwitch" Manufacturer="NetSwitch contributors" Version="$(ReleaseVersion)"
+           UpgradeCode="81050C52-7CE0-4A34-AE61-1D04B0EA6DA3" Scope="perMachine" InstallerVersion="500">
+    <MajorUpgrade Schedule="afterInstallInitialize" IgnoreLanguage="yes"
+                  DowngradeErrorMessage="A newer version of NetSwitch is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
+    <UIRef Id="ManualSetup" />
+    <Property Id="WINDOWS_MAJOR" Secure="yes">
+      <RegistrySearch Id="WindowsMajor" Root="HKLM" Key="Software\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentMajorVersionNumber" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="NATIVE_ARCH" Secure="yes">
+      <RegistrySearch Id="NativeArchitecture" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+                      Name="PROCESSOR_ARCHITECTURE" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR (VersionNT64 AND MsiNTProductType = 1 AND WINDOWS_MAJOR = &quot;#10&quot; AND NATIVE_ARCH = &quot;AMD64&quot;)"
+            Message="NetSwitch requires Windows 10 or 11 on an x64 PC." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLDIR" Name="NetSwitch">
+        <Directory Id="TrayDir" Name="Tray" />
+        <Directory Id="ServiceDir" Name="ManualService" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Property Id="PRIOR_OWNER_SID" Secure="yes">
+      <RegistrySearch Id="ReadOwner" Root="HKLM" Key="Software\NetSwitch\Manual" Name="OwnerSid" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="EffectiveOwner" Value="[UserSID]" Before="CostFinalize" Sequence="execute" />
+    <SetProperty Id="EffectiveOwner" Action="KeepOwner" Value="[PRIOR_OWNER_SID]" After="SetEffectiveOwner"
+                 Sequence="execute" Condition="PRIOR_OWNER_SID AND (Installed OR WIX_UPGRADE_DETECTED)" />
+
+    <ComponentGroup Id="TrayPayload" Directory="TrayDir">
+      <Component Id="TrayProgram" Guid="*">
+        <File Id="TrayExe" Source="$(Payload)\Tray\NetSwitch.Tray.exe" KeyPath="yes">
+          <Shortcut Id="StartMenu" Name="NetSwitch" Directory="ProgramMenuFolder" Advertise="yes" WorkingDirectory="TrayDir" />
+        </File>
+        <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="NetSwitch"
+                       Value="&quot;[#TrayExe]&quot;" Type="string" />
+      </Component>
+      <Files Include="$(Payload)\Tray\**"><Exclude Files="$(Payload)\Tray\NetSwitch.Tray.exe" /></Files>
+    </ComponentGroup>
+    <ComponentGroup Id="ServicePayload" Directory="ServiceDir">
+      <Component Id="ServiceProgram" Guid="*">
+        <File Id="ServiceExe" Source="$(Payload)\Service\NetSwitch.Service.exe" KeyPath="yes" />
+        <ServiceInstall Id="RegisterManual" Name="NetSwitch.Manual" DisplayName="NetSwitch"
+                        Description="Applies the selected Ethernet or USB connection."
+                        Type="ownProcess" Account="LocalSystem" Start="auto" ErrorControl="normal" />
+        <ServiceControl Id="ControlManual" Name="NetSwitch.Manual" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <Files Include="$(Payload)\Service\**"><Exclude Files="$(Payload)\Service\NetSwitch.Service.exe" /></Files>
+    </ComponentGroup>
+    <!-- The service creates its protected state directories after validating every existing parent. -->
+    <Component Id="ServiceOwner" Directory="ServiceDir" Guid="{A9838494-000D-45EA-BFFD-A00806723F6D}">
+      <RegistryValue Root="HKLM" Key="Software\NetSwitch\Manual" Name="OwnerSid"
+                     Value="[EffectiveOwner]" Type="string" KeyPath="yes" />
+    </Component>
+
+    <CustomAction Id="RestoreNetwork" FileRef="ServiceExe" ExeCommand="--cleanup"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="RestoreNetwork" After="StopServices" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+    <Feature Id="Complete" Title="NetSwitch" Level="1">
+      <ComponentGroupRef Id="TrayPayload" /><ComponentGroupRef Id="ServicePayload" />
+      <ComponentRef Id="ServiceOwner" />
+    </Feature>
+  </Package>
+</Wix>

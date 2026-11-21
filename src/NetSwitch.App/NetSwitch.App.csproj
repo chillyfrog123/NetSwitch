@@ -1,6 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>WinExe</OutputType><UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms><ApplicationManifest>app.manifest</ApplicationManifest></PropertyGroup>
-  <ItemGroup><ProjectReference Include="..\NetSwitch.IPC\NetSwitch.IPC.csproj" /></ItemGroup>
-  <ItemGroup><Content Include="Translations\*.json" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
-  <ItemGroup><Using Remove="System.Windows.Forms" /><Using Remove="System.Drawing" /></ItemGroup>
-</Project>
