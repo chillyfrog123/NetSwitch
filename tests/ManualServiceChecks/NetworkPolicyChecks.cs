@@ -53,10 +53,13 @@ internal static class NetworkPolicyChecks
                 "Recovery must restore the exact previous block and LAN exception set.");
 
             var guardOnly = before with { Guards = new(before.Guards) };
+            guardOnly.Guards.Remove(b);
             guardOnly.Guards.Remove(c);
             recovered.Apply(guardOnly, preparing: true);
             Assert(!network.Blocked.Contains(a) && !network.Enabled[c],
                 "Editing another adapter must not interrupt the selected adapter before commit.");
+            Assert(network.Blocked.Contains(b) && network.Lan.Contains(b),
+                "Editing a guard must leave the previous internet block and LAN permissions in force until commit.");
 
             var changed = before with { UsePhone = true, Guards = new(before.Guards) };
             changed.Guards.Remove(c);
@@ -80,6 +83,17 @@ internal static class NetworkPolicyChecks
             Assert(network.Blocked.SetEquals([a, d]) && network.Lan.SetEquals([a]) && network.Enabled[c],
                 "Recovery must undo partial native writes, including newly disabled adapters.");
 
+            var internetInsteadOfFull = changed with { Guards = new(changed.Guards) };
+            internetInsteadOfFull.Guards[c] = GuardMode.AllTraffic;
+            recovered.Apply(internetInsteadOfFull);
+            internetInsteadOfFull.Guards[c] = GuardMode.InternetOnly;
+            network.BeforeEnable = id =>
+                Assert(id != c || network.Blocked.Contains(c), "Install InternetOnly rules before re-enabling a fully blocked adapter.");
+            recovered.Apply(internetInsteadOfFull, preparing: true);
+            Assert(!network.Enabled[c], "Preparing a less restrictive mode must not re-enable the adapter.");
+            recovered.Apply(internetInsteadOfFull);
+            Assert(network.Enabled[c] && network.Blocked.Contains(c) && network.Lan.Contains(c),
+                "Re-enabling into InternetOnly must preserve local access and keep the traffic guard.");
             recovered.Restore();
             Assert(network.Blocked.Count == 0 && network.Lan.Count == 0 &&
                 network.Settings.Values.All(value => value.Agrees(FakeNetwork.Default)) && !network.Enabled[d],
@@ -102,6 +116,7 @@ internal static class NetworkPolicyChecks
         internal HashSet<Guid> Lan { get; private set; } = [];
         internal List<(Guid, bool)> AdminOperations { get; } = [];
         internal bool FailNextWrite { get; set; }
+        internal Action<Guid>? BeforeEnable { get; set; }
 
         internal FakeNetwork(params Guid[] adapters)
         {
@@ -124,6 +139,7 @@ internal static class NetworkPolicyChecks
             }
             if (current == enabled) return;
             beforeChange?.Invoke();
+            if (enabled) BeforeEnable?.Invoke(adapter);
             Enabled[adapter] = enabled;
             AdminOperations.Add((adapter, enabled));
         }

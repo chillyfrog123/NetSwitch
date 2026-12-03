@@ -3,7 +3,7 @@
 Right-click the tray icon for Quick Switch and the installed version/update button. Click the gear to configure the two adapters or their individual protection. Click the now red gear again for the centered general settings window, or Back to return to Quick Switch. Left-clicking the tray icon still switches the active adapter. The list starts with physical adapters; Virtual and All are available. Each adapter is identified by its Windows interface GUID, not by whether it is USB.
 
 - **Off:** No Data Guard restriction.
-- **Internet only:** Keeps local network access and blocks the adapter's Internet traffic when it is a standby adapter. The block is paused while this is the selected adapter.
+- **Internet only:** Keeps local network access and blocks outbound and forwarded IPv4/IPv6 Internet traffic on the adapter when it is a standby adapter. The block is paused while this is the selected adapter.
 - **All traffic:** Administratively disables that adapter, including local and non-IP traffic. This can disconnect the current session. Quick Switch cannot activate a fully blocked adapter. Set the mode back manually; NetSwitch only re-enables an adapter if it previously took ownership of disabling it.
 
 Saved pair and guard settings are committed together. An interrupted or failed change is reconciled to the most recent confirmed configuration, while the service's network journal tracks original interface settings. If a previously disabled device is removed, reconnect it to restore it; a device disabled before NetSwitch took control is not automatically enabled.
