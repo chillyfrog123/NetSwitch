@@ -29,18 +29,19 @@ internal sealed class TrayHost : IDisposable
     private readonly SemaphoreSlim gate = new(1);
     private readonly Popout window;
     private readonly Dictionary<string, Drawing.Icon> icons = new();
-    private readonly Func<string, Guid, Guid, Task<Snapshot>> send;
+    private readonly Func<string, Guid, Guid, Guid, GuardMode, Task<Snapshot>> send;
     private bool firstStatus = true;
     private string? lastStatusError;
     private bool disposed;
 
-    internal TrayHost(Application app, Func<string, Guid, Guid, Task<Snapshot>>? send = null)
+    internal TrayHost(Application app, Func<string, Guid, Guid, Guid, GuardMode, Task<Snapshot>>? send = null)
     {
         this.app = app;
         this.send = send ?? Client.SendAsync;
         window = new Popout(releases);
         window.ToggleRequested += async () => await Request("toggle");
         window.PairRequested += async (a, b) => await Request("pair", a, b);
+        window.GuardRequested += async (a, mode) => await Request("guard", adapter: a, guard: mode);
         window.ExitRequested += app.Shutdown;
         icon.MouseClick += async (_, e) =>
         {
@@ -68,7 +69,8 @@ internal sealed class TrayHost : IDisposable
         if (!disposed) app.Dispatcher.BeginInvoke(window.UpdateRelease);
     }
 
-    private async Task Request(string operation, Guid wired = default, Guid phone = default)
+    private async Task Request(string operation, Guid primary = default, Guid alternate = default,
+        Guid adapter = default, GuardMode guard = GuardMode.Off)
     {
         if (operation == "status")
         {
@@ -78,12 +80,12 @@ internal sealed class TrayHost : IDisposable
         try
         {
             if (disposed) return;
-            var next = await send(operation, wired, phone);
+            var next = await send(operation, primary, alternate, adapter, guard);
             if (disposed) return;
             var route = TrayState.RouteText(next);
-            var selected = next.Adapters.FirstOrDefault(a => a.Id == (next.UsePhone ? next.Phone : next.Ethernet));
+            var selected = next.Adapters.FirstOrDefault(a => a.Id == (TrayState.Selected(next)));
             var offline = selected?.Connected == false || (selected is null && next.Ethernet != Guid.Empty);
-            SetIcon(offline ? "disconnected" : selected is null ? "unknown" : next.UsePhone ? "usb" : "wired");
+            SetIcon(offline ? "disconnected" : selected is null ? "unknown" : next.UsePhone ? "adapter2" : "adapter1");
             if (next.Error != null && next.Adapters.Length == 0)
             {
                 SetIcon("unknown");
@@ -99,7 +101,7 @@ internal sealed class TrayHost : IDisposable
             if (!string.IsNullOrEmpty(next.Error))
                 Report(next.Error, operation != "status", operation == "status" || next.Adapters.Length == 0);
             else if (operation == "pair") window.PairCompleted();
-            else if (operation == "toggle") window.ShowNotice("");
+            else if (operation is "toggle" or "guard") window.ShowNotice("");
             if (operation == "status" && firstStatus && next.Ethernet == Guid.Empty && next.Error == null)
             {
                 window.OpenAtCursor();
@@ -115,7 +117,15 @@ internal sealed class TrayHost : IDisposable
             SetTooltip("NetSwitch service unavailable");
             Report("Could not reach the NetSwitch service. " + ex.Message, operation != "status", true);
         }
-        finally { gate.Release(); }
+        finally
+        {
+            if (!disposed)
+            {
+                if (operation == "pair") window.CompletePairChange();
+                if (operation == "guard") window.CompleteGuardChange();
+            }
+            gate.Release();
+        }
     }
 
     private void Report(string message, bool notify, bool clearOnRecovery)
@@ -135,7 +145,7 @@ internal sealed class TrayHost : IDisposable
             using var bitmap = new Drawing.Bitmap(32, 32);
             using var g = Drawing.Graphics.FromImage(bitmap);
             g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            var color = mode switch { "wired" => "#146F49", "usb" => "#2164AE", "disconnected" => "#995B13", _ => "#58645F" };
+            var color = mode switch { "adapter1" => "#146F49", "adapter2" => "#2164AE", "disconnected" => "#995B13", _ => "#58645F" };
             using var brush = new Drawing.SolidBrush(Drawing.ColorTranslator.FromHtml(color));
             using var pen = new Drawing.Pen(Drawing.Color.White, 2.6f) { LineJoin = Drawing.Drawing2D.LineJoin.Round };
             g.FillEllipse(brush, 1, 1, 30, 30);

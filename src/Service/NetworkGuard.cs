@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 
 namespace NetSwitch.Service;
 
@@ -23,12 +24,25 @@ internal sealed unsafe class NetworkGuard : IDisposable
     private const uint Persistent = 1, Boot = 2, Block = 0x1001, Permit = 0x1002;
     private const uint FilterMissing = 0x80320003, SublayerMissing = 0x80320007, AlreadyExists = 0x80320009;
     private nint permits;
-    private string? permitSignature;
+    private readonly Dictionary<ulong, string> permitSignatures = [];
+    private readonly Dictionary<ulong, List<Guid>> permitKeys = [];
 
     // Native objects with these keys are owned exclusively by NetSwitch.
     private static Guid Key(int layer, uint flags) => new(0x61766874, 0x536f, 0x4d17, 0xb8, 0x19, 0xe7, 0xfe, 0x00, 0x66, (byte)layer, (byte)flags);
 
-    internal void SetBlock(ulong? luid)
+    private static Guid AdapterKey(Guid adapter, int layer, uint flags)
+    {
+        Span<byte> data = stackalloc byte[34];
+        Sublayer.TryWriteBytes(data[..16]);
+        adapter.TryWriteBytes(data[16..32]);
+        data[32] = (byte)layer;
+        data[33] = (byte)flags;
+        return new Guid(SHA256.HashData(data).AsSpan(0, 16));
+    }
+
+    // Add replacements and remove obsolete rules inside one BFE transaction. All keys
+    // are derived from adapter GUIDs recorded in the undo journal before reaching here.
+    internal void SetBlocks(Dictionary<Guid, ulong> targets, IEnumerable<Guid> tracked, bool retireLegacy = true)
     {
         Session session = new() { TransactionTimeout = 8000 };
         Check(FwpmEngineOpen0(null, 10, 0, &session, out var engine));
@@ -36,18 +50,25 @@ internal sealed unsafe class NetworkGuard : IDisposable
         {
             Transaction(engine, () =>
             {
-                if (luid.HasValue) EnsureSublayer(engine);
-                for (int layer = 0; layer < Layers.Length; layer++)
-                    foreach (var flag in new[] { Persistent, Boot })
-                        SetFilter(engine, layer, flag, luid);
+                if (targets.Count != 0) EnsureSublayer(engine);
+                foreach (Guid adapter in tracked.Union(targets.Keys))
+                {
+                    ulong? luid = targets.TryGetValue(adapter, out var value) ? value : null;
+                    for (int layer = 0; layer < Layers.Length; layer++)
+                        foreach (var flag in new[] { Persistent, Boot })
+                            SetFilter(engine, AdapterKey(adapter, layer, flag), layer, flag, luid);
+                }
+                if (retireLegacy)
+                    for (int layer = 0; layer < Layers.Length; layer++)
+                        foreach (var flag in new[] { Persistent, Boot })
+                            SetFilter(engine, Key(layer, flag), layer, flag, null);
             });
         }
         finally { FwpmEngineClose0(engine); }
     }
 
-    private static void SetFilter(nint engine, int layer, uint flags, ulong? target)
+    private static void SetFilter(nint engine, Guid key, int layer, uint flags, ulong? target)
     {
-        var key = Key(layer, flags);
         var result = FwpmFilterGetByKey0(engine, in key, out var existing);
         if (result == 0)
         {
@@ -78,7 +99,7 @@ internal sealed unsafe class NetworkGuard : IDisposable
 
     private static void EnsureSublayer(nint engine)
     {
-        fixed (char* name = "NetSwitch paired phone")
+        fixed (char* name = "NetSwitch adapter protection")
         {
             SubLayer definition = new() { Key = Sublayer, Display = new Display { Name = name }, Flags = Persistent, Weight = 0x8000 };
             var result = FwpmSubLayerAdd0(engine, &definition, 0);
@@ -88,29 +109,69 @@ internal sealed unsafe class NetworkGuard : IDisposable
 
     // These soft permits exist only while this process holds the dynamic session.
     // WFP still evaluates firewall, IPsec and other providers' sublayers.
-    internal void AllowLocal(Guid adapter, ulong luid)
+    internal void AllowLocal(Dictionary<Guid, ulong> adapters)
     {
-        var nic = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n => Guid.TryParse(n.Id, out var id) && id == adapter);
-        var addresses = nic?.GetIPProperties().UnicastAddresses
-            .Where(a => a.DuplicateAddressDetectionState is DuplicateAddressDetectionState.Preferred or DuplicateAddressDetectionState.Deprecated)
-            .Select(a => a.Address).ToArray() ?? [];
-        var local = LocalNetworks(addresses, NetworkInterfaces.Routes(luid));
-        var signature = luid.ToString() + ":" + string.Join(",", local);
-        if (permits != 0 && signature == permitSignature) return;
-        ClosePermits();
-        Session session = new() { Flags = 1, TransactionTimeout = 8000 };
-        Check(FwpmEngineOpen0(null, 10, 0, &session, out permits));
+        if (adapters.Count == 0) { ClosePermits(); return; }
+        var locals = new Dictionary<ulong, (IPAddress Source, IPNetwork Network)[]>();
+        var signatures = new Dictionary<ulong, string>();
+        try
+        {
+            var nics = NetworkInterface.GetAllNetworkInterfaces();
+            foreach (var (adapter, luid) in adapters)
+            {
+                var nic = nics.FirstOrDefault(n => Guid.TryParse(n.Id, out var id) && id == adapter);
+                var addresses = nic?.GetIPProperties().UnicastAddresses
+                    .Where(a => a.DuplicateAddressDetectionState is DuplicateAddressDetectionState.Preferred or DuplicateAddressDetectionState.Deprecated)
+                    .Select(a => a.Address).ToArray() ?? [];
+                var local = LocalNetworks(addresses, NetworkInterfaces.Routes(luid));
+                locals.Add(luid, local);
+                signatures.Add(luid, adapter.ToString() + ":" + string.Join(",", local));
+            }
+        }
+        catch { ClosePermits(); throw; }
+        if (permits == 0)
+        {
+            Session session = new() { Flags = 1, TransactionTimeout = 8000 };
+            Check(FwpmEngineOpen0(null, 10, 0, &session, out permits));
+        }
+
+        var stale = permitSignatures.Where(pair => signatures.GetValueOrDefault(pair.Key) != pair.Value)
+            .Select(pair => pair.Key).ToArray();
+        var changed = signatures.Where(pair => permitSignatures.GetValueOrDefault(pair.Key) != pair.Value)
+            .Select(pair => pair.Key).ToArray();
+        if (stale.Length == 0 && changed.Length == 0) return;
+        var added = new Dictionary<ulong, List<Guid>>();
         try
         {
             Transaction(permits, () =>
             {
-                // Link-scoped control traffic for DHCP and IPv6 neighbor discovery.
-                foreach (var (ip, prefix) in new[] { ("255.255.255.255", 32), ("224.0.0.0", 24), ("169.254.0.0", 16), ("ff02::", 16), ("fe80::", 10) })
-                    LocalPermit(luid, null, IPAddress.Parse(ip), prefix);
-                foreach (var (address, network) in local)
-                    LocalPermit(luid, address, network.BaseAddress, network.PrefixLength);
+                foreach (var luid in stale)
+                    foreach (var key in permitKeys[luid])
+                    {
+                        var result = FwpmFilterDeleteByKey0(permits, in key);
+                        if (result != FilterMissing) Check(result);
+                    }
+                foreach (var luid in changed)
+                {
+                    var keys = new List<Guid>();
+                    // Link-scoped control traffic for DHCP and IPv6 neighbor discovery.
+                    foreach (var (ip, prefix) in new[] { ("255.255.255.255", 32), ("224.0.0.0", 24), ("169.254.0.0", 16), ("ff02::", 16), ("fe80::", 10) })
+                        keys.Add(LocalPermit(luid, null, IPAddress.Parse(ip), prefix));
+                    foreach (var (address, network) in locals[luid])
+                        keys.Add(LocalPermit(luid, address, network.BaseAddress, network.PrefixLength));
+                    added.Add(luid, keys);
+                }
             });
-            permitSignature = signature;
+            foreach (var luid in stale)
+            {
+                permitSignatures.Remove(luid);
+                permitKeys.Remove(luid);
+            }
+            foreach (var (luid, keys) in added)
+            {
+                permitSignatures[luid] = signatures[luid];
+                permitKeys[luid] = keys;
+            }
         }
         catch { ClosePermits(); throw; }
     }
@@ -132,7 +193,7 @@ internal sealed unsafe class NetworkGuard : IDisposable
             .ThenBy(pair => pair.Destination.ToString(), StringComparer.Ordinal).ToArray();
     }
 
-    private void LocalPermit(ulong luid, IPAddress? source, IPAddress destination, int prefix)
+    private Guid LocalPermit(ulong luid, IPAddress? source, IPAddress destination, int prefix)
     {
         var ipv4 = destination.AddressFamily == AddressFamily.InterNetwork;
         int layer = ipv4 ? 0 : 1;
@@ -141,7 +202,9 @@ internal sealed unsafe class NetworkGuard : IDisposable
         rules[0] = InterfaceCondition(layer, &luid);
         rules[1] = PrefixCondition(RemoteAddress, destination, prefix, masks);
         if (source != null) rules[2] = PrefixCondition(LocalAddress, source, ipv4 ? 32 : 128, masks + 20);
-        Add(permits, Guid.NewGuid(), layer, 0, Permit, 15, rules, source == null ? 2u : 3u);
+        var key = Guid.NewGuid();
+        Add(permits, key, layer, 0, Permit, 15, rules, source == null ? 2u : 3u);
+        return key;
     }
 
     private static Condition PrefixCondition(Guid field, IPAddress address, int prefix, byte* mask)
@@ -164,7 +227,7 @@ internal sealed unsafe class NetworkGuard : IDisposable
 
     private static void Add(nint engine, Guid key, int layer, uint flags, uint action, byte weight, Condition* conditions, uint count)
     {
-        fixed (char* name = "NetSwitch USB tether policy")
+        fixed (char* name = "NetSwitch adapter policy")
         {
             Filter filter = new() { Key = key, Display = new Display { Name = name }, Layer = Layers[layer], Sublayer = Sublayer,
                 Flags = flags, Action = new ActionType { Type = action }, Weight = new Value { Type = 1, Data = weight },
@@ -177,13 +240,14 @@ internal sealed unsafe class NetworkGuard : IDisposable
     {
         if (permits != 0) Check(FwpmEngineClose0(permits));
         permits = 0;
-        permitSignature = null;
+        permitSignatures.Clear();
+        permitKeys.Clear();
     }
 
-    internal void Remove()
+    internal void Remove(IEnumerable<Guid> tracked)
     {
         ClosePermits();
-        SetBlock(null);
+        SetBlocks([], tracked);
         Session session = new() { TransactionTimeout = 8000 };
         Check(FwpmEngineOpen0(null, 10, 0, &session, out var engine));
         try

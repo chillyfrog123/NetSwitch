@@ -1,60 +1,159 @@
 using System.Text.Json;
+using NetSwitch.Shared;
 
 namespace NetSwitch.Service;
 
-internal sealed class NetworkPolicy : ISwitchPolicy
+internal interface INetworkOperations : IDisposable
+{
+    ulong? Lookup(Guid adapter);
+    bool? IsEnabled(Guid adapter);
+    void SetEnabled(Guid adapter, bool enabled, Action? beforeChange = null, bool allowMissing = false);
+    InterfaceSettings? Read(Guid adapter, ushort family);
+    void Write(Guid adapter, ushort family, InterfaceSettings target);
+    void SetBlocks(Dictionary<Guid, ulong> targets, IEnumerable<Guid> tracked);
+    void AllowLocal(Dictionary<Guid, ulong> adapters);
+    void RemoveFilters(IEnumerable<Guid> tracked);
+}
+
+internal sealed class WindowsNetworkOperations : INetworkOperations
 {
     private readonly NetworkGuard guard = new();
-    private static string JournalFile => Path.Combine(StateDirectory.Path, "network.json");
+
+    public ulong? Lookup(Guid adapter) => NetworkInterfaces.Lookup(adapter) ?? AdapterAdministration.LookupLuid(adapter);
+    public bool? IsEnabled(Guid adapter) => AdapterAdministration.IsEnabled(adapter);
+    public void SetEnabled(Guid adapter, bool enabled, Action? beforeChange = null, bool allowMissing = false) =>
+        AdapterAdministration.SetEnabled(adapter, enabled, beforeChange, allowMissing);
+    public InterfaceSettings? Read(Guid adapter, ushort family) => NetworkInterfaces.Read(adapter, family);
+    public void Write(Guid adapter, ushort family, InterfaceSettings target) => NetworkInterfaces.Write(adapter, family, target);
+    public void SetBlocks(Dictionary<Guid, ulong> targets, IEnumerable<Guid> tracked) => guard.SetBlocks(targets, tracked);
+    public void AllowLocal(Dictionary<Guid, ulong> adapters) => guard.AllowLocal(adapters);
+    public void RemoveFilters(IEnumerable<Guid> tracked) => guard.Remove(tracked);
+    public void Dispose() => guard.Dispose();
+}
+
+internal sealed class NetworkPolicy(string journalFile, INetworkOperations network) : ISwitchPolicy
+{
+    internal NetworkPolicy() : this(Path.Combine(StateDirectory.Path, "network.json"), new WindowsNetworkOperations()) { }
+
     private sealed record Entry(Guid Adapter, ushort Family, InterfaceSettings Original, InterfaceSettings Last, InterfaceSettings? Pending);
-    private sealed record Journal(Dictionary<Guid, ulong> PhoneLuids, List<Entry> Entries);
-
-    // The service holds the state-directory lock and serializes all calls to this object.
-    public void Apply(Guid ethernet, Guid phone, bool usePhone) => ApplyCore(ethernet, phone, usePhone, keepBlock: false);
-
-    public void PreparePhone(Guid ethernet, Guid phone) => ApplyCore(ethernet, phone, usePhone: true, keepBlock: true);
-
-    private void ApplyCore(Guid ethernet, Guid phone, bool usePhone, bool keepBlock)
+    private sealed record Journal(Dictionary<Guid, ulong> PhoneLuids, List<Entry> Entries)
     {
-        if (ethernet == phone || ethernet == Guid.Empty || phone == Guid.Empty)
-            throw new ArgumentException("Choose two distinct network adapters.");
-        var journal = Load();
-        ulong? luid = NetworkInterfaces.Lookup(phone);
-        if (!luid.HasValue && journal.PhoneLuids.TryGetValue(phone, out var lastLuid)) luid = lastLuid;
-        if (!luid.HasValue) throw new IOException("Connect the paired phone to finish setting its network policy.");
-
-        if (!usePhone || keepBlock) guard.SetBlock(luid);
-        if (journal.PhoneLuids.GetValueOrDefault(phone) != luid.Value)
-        {
-            journal.PhoneLuids[phone] = luid.Value;
-            Save(journal);
-        }
-        if (usePhone) guard.ClosePermits();
-        else
-        {
-            try { guard.AllowLocal(phone, luid.Value); }
-            catch
-            {
-                // If Windows cannot report current addresses/routes, drop any stale LAN exceptions.
-                guard.ClosePermits();
-                throw;
-            }
-        }
-        foreach (var entry in journal.Entries.ToArray())
-            if (entry.Adapter != ethernet && entry.Adapter != phone) RestoreEntry(journal, entry);
-
-        foreach (var family in new[] { NetworkInterfaces.IPv4, NetworkInterfaces.IPv6 })
-        {
-            ApplyInterface(journal, phone, family, selected: usePhone, blockDefault: !usePhone);
-            ApplyInterface(journal, ethernet, family, selected: !usePhone, blockDefault: false);
-        }
-
-        if (usePhone && !keepBlock) guard.SetBlock(null);
+        // PhoneLuids remains readable for upgrades, but stale LUIDs are never reused.
+        public HashSet<Guid> FilterAdapters { get; init; } = [];
+        public HashSet<Guid> InternetBlocks { get; set; } = [];
+        public HashSet<Guid> FullBlocks { get; set; } = [];
+        public HashSet<Guid> DisabledAdapters { get; init; } = [];
     }
 
-    private static void ApplyInterface(Journal journal, Guid adapter, ushort family, bool selected, bool blockDefault)
+    // The controller serializes every use of this service-owned journal. During
+    // preparation the old blocks and the candidate's guard stay in place even
+    // though its routes are installed for verification.
+    public void Apply(Selection? selection, bool preparing = false, bool switching = false)
     {
-        var actual = NetworkInterfaces.Read(adapter, family);
+        if (selection is null && !File.Exists(journalFile)) return;
+        var journal = Load();
+        var guards = selection?.Guards ?? [];
+        var active = selection?.Active ?? Guid.Empty;
+        var full = guards.Where(kv => kv.Value == GuardMode.AllTraffic).Select(kv => kv.Key).ToHashSet();
+        var internet = guards.Where(kv => kv.Value == GuardMode.InternetOnly && kv.Key != active)
+            .Select(kv => kv.Key).ToHashSet();
+        var stage = internet.Union(full).Union(journal.FilterAdapters).ToHashSet();
+        if (preparing && switching && guards.GetValueOrDefault(active) == GuardMode.InternetOnly)
+            stage.Add(active);
+
+        // A disabled adapter being converted to internet-only must be protected
+        // before it is re-enabled. If its identity cannot currently be resolved,
+        // refuse that transition rather than allowing unintended traffic.
+        var stageLuids = Resolve(stage);
+        if (!preparing)
+            foreach (var adapter in journal.DisabledAdapters.Where(id => internet.Contains(id) && !stageLuids.ContainsKey(id)))
+                if (network.IsEnabled(adapter).HasValue)
+                    throw new IOException("Windows could not identify the disabled adapter for internet-only protection. Keep it blocked or turn protection off first.");
+
+        var known = journal.FilterAdapters.Count;
+        journal.FilterAdapters.UnionWith(stage);
+        if (journal.FilterAdapters.Count != known) Save(journal);
+        network.SetBlocks(stageLuids, journal.FilterAdapters);
+        // LAN exceptions are dynamic and must be identity-checked each time.
+        // Old LAN permits survive preparation. Full block never creates permits.
+        var allowLan = internet.Union(journal.InternetBlocks).ToHashSet();
+        if (preparing && switching && guards.GetValueOrDefault(active) == GuardMode.InternetOnly)
+            allowLan.Add(active);
+        network.AllowLocal(stageLuids.Where(kv => allowLan.Contains(kv.Key) && !full.Contains(kv.Key)).ToDictionary());
+
+        foreach (var adapter in full)
+            EnforceDisabled(journal, adapter);
+        if (!preparing)
+            foreach (var adapter in journal.DisabledAdapters.Except(full).ToArray())
+                RestoreDisabled(journal, adapter);
+
+        var controlled = internet.ToHashSet();
+        if (selection is { Ethernet: var first, Phone: var second } && first != Guid.Empty && second != Guid.Empty)
+        {
+            controlled.Add(first);
+            controlled.Add(second);
+        }
+
+        foreach (var entry in journal.Entries.ToArray())
+            if (!controlled.Contains(entry.Adapter))
+                RestoreEntry(journal, entry);
+
+        foreach (var adapter in controlled)
+        {
+            if (full.Contains(adapter)) continue;
+            foreach (var family in new[] { NetworkInterfaces.IPv4, NetworkInterfaces.IPv6 })
+                ApplyInterface(journal, adapter, family, selected: adapter == active, blockDefault: internet.Contains(adapter));
+        }
+
+        if (preparing) return;
+        var final = internet.Union(full).ToHashSet();
+        var finalLuids = Resolve(final);
+        network.AllowLocal(finalLuids.Where(kv => internet.Contains(kv.Key)).ToDictionary());
+        network.SetBlocks(finalLuids, journal.FilterAdapters);
+        if (!journal.InternetBlocks.SetEquals(internet) || !journal.FullBlocks.SetEquals(full) ||
+            !journal.FilterAdapters.SetEquals(final) || journal.PhoneLuids.Count != 0)
+        {
+            journal.InternetBlocks = internet;
+            journal.FullBlocks = full;
+            journal.FilterAdapters.IntersectWith(final);
+            journal.PhoneLuids.Clear();
+            Save(journal);
+        }
+    }
+
+    private Dictionary<Guid, ulong> Resolve(IEnumerable<Guid> adapters)
+    {
+        var result = new Dictionary<Guid, ulong>();
+        foreach (Guid adapter in adapters)
+            if (network.Lookup(adapter) is ulong luid)
+                result.Add(adapter, luid);
+        if (result.Values.Distinct().Count() != result.Count)
+            throw new IOException("Windows returned duplicate interface identities.");
+        return result;
+    }
+
+    private void EnforceDisabled(Journal journal, Guid adapter)
+    {
+        network.SetEnabled(adapter, false, beforeChange: () =>
+        {
+            if (journal.DisabledAdapters.Add(adapter))
+                Save(journal); // Undo intent must be durable before invoking Windows.
+        }, allowMissing: journal.FullBlocks.Contains(adapter));
+    }
+
+    private bool RestoreDisabled(Journal journal, Guid adapter)
+    {
+        var enabled = network.IsEnabled(adapter);
+        if (enabled is null) return false; // Preserve ownership for reconnection.
+        if (!enabled.Value) network.SetEnabled(adapter, true);
+        journal.DisabledAdapters.Remove(adapter);
+        Save(journal);
+        return true;
+    }
+
+    private void ApplyInterface(Journal journal, Guid adapter, ushort family, bool selected, bool blockDefault)
+    {
+        var actual = network.Read(adapter, family);
         if (actual == null) return;
         var entry = journal.Entries.Find(item => item.Adapter == adapter && item.Family == family);
         var original = entry == null ? actual : OriginalWithExternalChanges(entry, actual);
@@ -64,7 +163,7 @@ internal sealed class NetworkPolicy : ISwitchPolicy
         if (actual.Agrees(desired) && entry?.Pending == null && entry?.Last == desired && entry.Original == original) return;
         Replace(journal, entry, updated);
         Save(journal); // The undo information must reach disk before changing the OS.
-        NetworkInterfaces.Write(adapter, family, desired);
+        network.Write(adapter, family, desired);
         Replace(journal, updated, updated with { Last = desired, Pending = null });
         Save(journal);
     }
@@ -83,12 +182,12 @@ internal sealed class NetworkPolicy : ISwitchPolicy
         journal.Entries.Add(next);
     }
 
-    private static void RestoreEntry(Journal journal, Entry entry)
+    private void RestoreEntry(Journal journal, Entry entry)
     {
         // SetIpInterfaceEntry modifies the live interface only. A deleted live row has
         // no settings to undo. An unplugged interface that still has a row is restored.
-        if (NetworkInterfaces.Read(entry.Adapter, entry.Family) is {} actual)
-            NetworkInterfaces.Write(entry.Adapter, entry.Family, OriginalWithExternalChanges(entry, actual));
+        if (network.Read(entry.Adapter, entry.Family) is {} actual)
+            network.Write(entry.Adapter, entry.Family, OriginalWithExternalChanges(entry, actual));
         journal.Entries.Remove(entry);
         Save(journal);
     }
@@ -96,28 +195,32 @@ internal sealed class NetworkPolicy : ISwitchPolicy
     public void Restore()
     {
         var journal = Load();
+        foreach (var adapter in journal.DisabledAdapters.ToArray())
+            RestoreDisabled(journal, adapter);
+        if (journal.DisabledAdapters.Count != 0)
+            throw new IOException("Reconnect adapters disabled by NetSwitch before uninstalling so they can be restored.");
         foreach (var entry in journal.Entries.ToArray()) RestoreEntry(journal, entry);
-        guard.Remove();
-        File.Delete(JournalFile);
-        File.Delete(JournalFile + ".new");
+        network.RemoveFilters(journal.FilterAdapters);
+        File.Delete(journalFile);
+        File.Delete(journalFile + ".new");
     }
 
-    public void Dispose() => guard.Dispose();
+    public void Dispose() => network.Dispose();
 
-    private static Journal Load()
+    private Journal Load()
     {
-        if (!File.Exists(JournalFile)) return new([], []);
-        return JsonSerializer.Deserialize<Journal>(File.ReadAllBytes(JournalFile)) is { PhoneLuids: not null, Entries: not null } state
+        if (!File.Exists(journalFile)) return new([], []);
+        return JsonSerializer.Deserialize<Journal>(File.ReadAllBytes(journalFile)) is { PhoneLuids: not null, Entries: not null, FilterAdapters: not null, InternetBlocks: not null, FullBlocks: not null, DisabledAdapters: not null } state
             ? state : throw new InvalidDataException("The network settings journal could not be read.");
     }
 
-    private static void Save(Journal journal)
+    private void Save(Journal journal)
     {
-        using (var file = new FileStream(JournalFile + ".new", FileMode.Create, FileAccess.Write, FileShare.None))
+        using (var file = new FileStream(journalFile + ".new", FileMode.Create, FileAccess.Write, FileShare.None))
         {
             JsonSerializer.Serialize(file, journal);
             file.Flush(true);
         }
-        File.Move(JournalFile + ".new", JournalFile, overwrite: true);
+        File.Move(journalFile + ".new", journalFile, overwrite: true);
     }
 }

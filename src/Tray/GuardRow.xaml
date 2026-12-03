@@ -1,0 +1,44 @@
+<UserControl x:Class="NetSwitch.Tray.GuardRow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Foreground="{DynamicResource Ink}">
+  <UserControl.Resources>
+    <Style TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Padding" Value="4,5"/>
+      <Setter Property="Template">
+        <Setter.Value><ControlTemplate TargetType="RadioButton">
+          <Border x:Name="Hit" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="5"
+                  Padding="{TemplateBinding Padding}">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hit" Property="BorderBrush" Value="{DynamicResource Rule}"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Hit" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+            <Trigger Property="IsChecked" Value="True"><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value>
+      </Setter>
+    </Style>
+  </UserControl.Resources>
+  <Border BorderBrush="{DynamicResource Rule}" BorderThickness="1" CornerRadius="8" Padding="9,7" Margin="0,0,0,6">
+    <StackPanel>
+      <TextBlock x:Name="AdapterName" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock x:Name="Detail" FontSize="11" Foreground="{DynamicResource Subtle}" TextWrapping="Wrap" Margin="0,2,0,4"/>
+      <Border BorderThickness="1" BorderBrush="{DynamicResource Rule}" CornerRadius="7" Padding="2" Margin="0,1,0,0">
+        <Grid x:Name="Track" SizeChanged="TrackSizeChanged">
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <Border x:Name="Thumb" IsHitTestVisible="False" BorderThickness="1" CornerRadius="5" Background="{DynamicResource Hover}">
+            <Border.RenderTransform><TranslateTransform x:Name="ThumbOffset"/></Border.RenderTransform>
+          </Border>
+          <RadioButton x:Name="OffChoice" Content="Off" Click="OffClick" ToolTip="No Data Guard restriction"/>
+          <RadioButton x:Name="InternetChoice" Grid.Column="1" Content="Internet only" Click="InternetClick"
+                       ToolTip="Block internet while inactive, keep local network access"/>
+          <RadioButton x:Name="AllChoice" Grid.Column="2" Content="All traffic" Click="AllClick"
+                       ToolTip="Block all traffic on this adapter until you change this setting"/>
+        </Grid>
+      </Border>
+    </StackPanel>
+  </Border>
+</UserControl>

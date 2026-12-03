@@ -6,14 +6,6 @@ using System.Text.Json;
 
 namespace NetSwitch.Shared;
 
-public sealed record AdapterInfo(Guid Id, string Name, bool Connected, bool UsingV4, bool UsingV6, bool HasInternet)
-{
-    public bool CanPair { get; init; } = true;
-}
-
-public sealed record Snapshot(Guid Ethernet, Guid Phone, bool UsePhone, AdapterInfo[] Adapters, string? Error);
-public sealed record Request(string Action, Guid Ethernet, Guid Phone);
-
 public static class Protocol
 {
     public const string Name = "NetSwitch.Manual.v1";
@@ -43,7 +35,8 @@ public static class Protocol
 
 public static class Client
 {
-    public static async Task<Snapshot> SendAsync(string action, Guid ethernet = default, Guid phone = default)
+    public static async Task<Snapshot> SendAsync(string action, Guid ethernet = default, Guid phone = default,
+        Guid adapter = default, GuardMode guard = GuardMode.Off)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         using var pipe = new NamedPipeClientStream(".", Protocol.Name, Protocol.ClientRights, PipeOptions.Asynchronous,
@@ -52,7 +45,7 @@ public static class Client
         var owner = pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
         if (owner?.IsWellKnown(WellKnownSidType.LocalSystemSid) != true)
             throw new SecurityException("The NetSwitch service identity could not be verified.");
-        await Protocol.WriteAsync(pipe, new Request(action, ethernet, phone), deadline.Token).ConfigureAwait(false);
+        await Protocol.WriteAsync(pipe, new Request(action, ethernet, phone) { Adapter = adapter, Guard = guard }, deadline.Token).ConfigureAwait(false);
         return await Protocol.ReadAsync<Snapshot>(pipe, 512 * 1024, deadline.Token).ConfigureAwait(false);
     }
 }

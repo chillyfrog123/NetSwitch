@@ -31,56 +31,66 @@ internal static class AdapterStatus
                 if ((int)row.State != 1 && interfaces.TryGetValue((index, family), out long cost))
                     routes.Add((family, index, cost + (long)row.RouteMetric));
             });
-            var physical = new HashSet<int>();
-            Query(services, "SELECT InterfaceIndex FROM MSFT_NetAdapter WHERE HardwareInterface=TRUE",
-                row => physical.Add((int)row.InterfaceIndex));
+            var metadata = new Dictionary<Guid, (string Name, bool Physical)>();
+            Query(services, "SELECT InterfaceGuid,Name,InterfaceDescription,HardwareInterface FROM MSFT_NetAdapter",
+                row =>
+                {
+                    if (!Guid.TryParse((string?)row.InterfaceGuid, out Guid id)) return;
+                    string? name = (string?)row.Name;
+                    metadata[id] = (name ?? (string?)row.InterfaceDescription ?? id.ToString(),
+                        (bool?)row.HardwareInterface == true);
+                });
             var result = new List<AdapterInfo>();
             var v4 = Best(2, routes, ResolveTie);
             var v6 = Best(23, routes, ResolveTie);
-            var costs = new Dictionary<(Guid Id, int Family), long>();
+            var indexById = new Dictionary<Guid, (int V4, int V6)>();
             foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (!Guid.TryParse(adapter.Id, out var id) || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
                 var properties = adapter.GetIPProperties();
                 int ipv4 = adapter.Supports(NetworkInterfaceComponent.IPv4) ? properties.GetIPv4Properties()?.Index ?? -1 : -1;
                 int ipv6 = adapter.Supports(NetworkInterfaceComponent.IPv6) ? properties.GetIPv6Properties()?.Index ?? -1 : -1;
+                indexById[id] = (ipv4, ipv6);
                 bool connected = adapter.OperationalStatus == OperationalStatus.Up;
-                if (connected)
-                {
-                    foreach (var route in routes.Where(r => r.Index == (r.Family == 2 ? ipv4 : ipv6)))
-                    {
-                        var key = (id, route.Family);
-                        costs[key] = Math.Min(costs.GetValueOrDefault(key, long.MaxValue), route.Cost);
-                    }
-                }
-                bool permitted = connected && !(selection is { UsePhone: false } && selection.Phone == id);
-                var ethernet = adapter.NetworkInterfaceType is NetworkInterfaceType.Ethernet or NetworkInterfaceType.Ethernet3Megabit
-                    or NetworkInterfaceType.FastEthernetFx or NetworkInterfaceType.FastEthernetT or NetworkInterfaceType.GigabitEthernet;
-                result.Add(new(id, adapter.Name, connected, permitted && ipv4 == v4, permitted && ipv6 == v6,
-                    permitted && (internet.Contains(ipv4) || internet.Contains(ipv6)))
-                    { CanPair = ethernet && (physical.Contains(ipv4) || physical.Contains(ipv6)) });
+                var guard = selection?.Guards.GetValueOrDefault(id) ?? GuardMode.Off;
+                bool guarded = guard == GuardMode.AllTraffic || (guard == GuardMode.InternetOnly && selection?.Active != id);
+                bool permitted = connected && !guarded;
+                result.Add(new(id, adapter.Name, connected && guard != GuardMode.AllTraffic, permitted && ipv4 == v4,
+                    permitted && ipv6 == v6, permitted && (internet.Contains(ipv4) || internet.Contains(ipv6)))
+                    { IsPhysical = metadata.GetValueOrDefault(id).Physical, Guard = guard });
             }
+            // An administratively disabled adapter can disappear from IP Helper but remains in the adapter provider.
+            foreach (var (id, info) in metadata)
+                if (result.All(adapter => adapter.Id != id))
+                    AddMissing(id, info.Name, true, info.Physical);
             if (selection is not null)
             {
                 AddMissing(selection.Ethernet, selection.EthernetName);
                 AddMissing(selection.Phone, selection.PhoneName);
+                foreach (var id in selection.Guards.Keys)
+                    AddMissing(id, id.ToString());
                 if (verifyPreference)
                 {
-                    var selected = selection.UsePhone ? selection.Phone : selection.Ethernet;
-                    var alternate = selection.UsePhone ? selection.Ethernet : selection.Phone;
-                    var supported = costs.Where(item => item.Key.Id == selected).ToArray();
-                    if (supported.Length == 0)
-                        throw new IOException("The selected adapter has no active default route.");
-                    if (supported.Any(item => costs.TryGetValue((alternate, item.Key.Family), out var other) && other <= item.Value))
+                    if (!indexById.TryGetValue(selection.Active, out var selected))
+                        throw new IOException("The selected adapter is not connected.");
+                    bool hasV4 = routes.Any(r => r.Family == 2 && r.Index == selected.V4);
+                    bool hasV6 = routes.Any(r => r.Family == 23 && r.Index == selected.V6);
+                    if (!hasV4 && !hasV6) throw new IOException("The selected adapter has no active default route.");
+                    if ((hasV4 && selected.V4 != v4) || (hasV6 && selected.V6 != v6))
                         throw new IOException("Windows did not prefer the selected adapter for every supported IP family.");
                 }
             }
             return result.ToArray();
 
-            void AddMissing(Guid id, string name)
+            void AddMissing(Guid id, string name, bool known = false, bool physical = false)
             {
-                if (result.All(item => item.Id != id))
-                    result.Add(new(id, name, false, false, false, false) { CanPair = false });
+                if (id != Guid.Empty && result.All(item => item.Id != id))
+                    result.Add(new(id, name, false, false, false, false)
+                    {
+                        CanPair = known,
+                        IsPhysical = physical,
+                        Guard = selection?.Guards.GetValueOrDefault(id) ?? GuardMode.Off
+                    });
             }
         }
         finally { Marshal.ReleaseComObject(services); }

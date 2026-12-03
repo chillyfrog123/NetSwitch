@@ -1,6 +1,5 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
-using System.Text.Json;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -77,35 +76,3 @@ internal static class StateDirectory
     }
 }
 
-internal sealed record Selection(Guid Ethernet, string EthernetName, Guid Phone, string PhoneName, bool UsePhone, bool Pending);
-
-internal static class SelectionStore
-{
-    private static string FileName => System.IO.Path.Combine(StateDirectory.Path, "selection.json");
-
-    internal static Selection? Load()
-    {
-        if (!File.Exists(FileName)) return null;
-        var saved = JsonSerializer.Deserialize<Selection>(File.ReadAllBytes(FileName));
-        if (saved is null || saved.Phone == Guid.Empty || saved.Ethernet == Guid.Empty || saved.Phone == saved.Ethernet)
-            throw new InvalidDataException("NetSwitch could not verify the saved pairing.");
-        return saved;
-    }
-
-    internal static void Save(Selection selection)
-    {
-        var temporary = FileName + ".new";
-        using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            JsonSerializer.Serialize(file, selection);
-            file.Flush(true);
-        }
-        File.Move(temporary, FileName, overwrite: true);
-    }
-
-    internal static void Clear()
-    {
-        File.Delete(FileName);
-        File.Delete(FileName + ".new");
-    }
-}

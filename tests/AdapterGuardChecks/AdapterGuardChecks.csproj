@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Tray/TrayState.cs" Link="TrayState.cs" />
+    <Compile Include="../../src/Service/SwitchController.cs" Link="SwitchController.cs" />
+    <Compile Include="../../src/Service/SelectionStore.cs" Link="SelectionStore.cs" />
+    <Compile Include="../../src/Shared/AdapterContracts.cs" Link="AdapterContracts.cs" />
+  </ItemGroup>
+</Project>

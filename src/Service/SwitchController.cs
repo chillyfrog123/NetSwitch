@@ -4,8 +4,7 @@ namespace NetSwitch.Service;
 
 internal interface ISwitchPolicy : IDisposable
 {
-    void Apply(Guid ethernet, Guid phone, bool usePhone);
-    void PreparePhone(Guid ethernet, Guid phone);
+    void Apply(Selection? selection, bool preparing = false, bool switching = false);
 }
 
 internal sealed class SwitchController : IDisposable
@@ -34,52 +33,67 @@ internal sealed class SwitchController : IDisposable
         {
             try
             {
-                if (request.Action == "status" && request.Ethernet == Guid.Empty && request.Phone == Guid.Empty)
-                    return Status();
+                bool emptyPair = request.Ethernet == Guid.Empty && request.Phone == Guid.Empty;
+                bool noGuardPayload = request.Adapter == Guid.Empty && request.Guard == GuardMode.Off;
+                if (request.Action == "status" && emptyPair && noGuardPayload) return Status();
 
+                var previous = selection ?? Selection.Empty;
+                if (previous.Pending) throw new InvalidOperationException("NetSwitch is recovering the previous configuration.");
                 Selection desired;
+                bool verify;
                 switch (request.Action)
                 {
-                    case "pair" when request.Ethernet != Guid.Empty && request.Phone != Guid.Empty && request.Ethernet != request.Phone:
-                        var adapters = readAdapters(selection, false);
-                        var ethernet = Available(request.Ethernet, adapters, "Ethernet");
-                        var phone = Available(request.Phone, adapters, "USB");
-                        desired = new(ethernet.Id, ethernet.Name, phone.Id, phone.Name, false, false);
+                    case "pair" when noGuardPayload && request.Ethernet != Guid.Empty && request.Phone != Guid.Empty
+                        && request.Ethernet != request.Phone:
+                        var adapters = readAdapters(previous, false);
+                        var first = Available(request.Ethernet, adapters, previous, mustBeActivatable: true);
+                        var second = Available(request.Phone, adapters, previous, mustBeActivatable: false);
+                        desired = new(first.Id, first.Name, second.Id, second.Name, false, false) { Guards = previous.Guards };
+                        verify = true;
                         break;
-                    case "toggle" when request.Ethernet == Guid.Empty && request.Phone == Guid.Empty:
-                        if (selection is null) throw new InvalidOperationException("Pair Ethernet and USB first.");
-                        if (selection.Pending) throw new InvalidOperationException("NetSwitch is recovering the previous switch.");
-                        var target = selection.UsePhone ? selection.Ethernet : selection.Phone;
-                        Available(target, readAdapters(selection, false), selection.UsePhone ? selection.EthernetName : selection.PhoneName);
-                        desired = selection with { UsePhone = !selection.UsePhone };
+                    case "toggle" when emptyPair && noGuardPayload:
+                        if (previous.Active == Guid.Empty) throw new InvalidOperationException("Choose two adapters first.");
+                        var target = previous.UsePhone ? previous.Ethernet : previous.Phone;
+                        Available(target, readAdapters(previous, false), previous, mustBeActivatable: true);
+                        desired = previous with { UsePhone = !previous.UsePhone };
+                        verify = true;
+                        break;
+                    case "guard" when emptyPair && request.Adapter != Guid.Empty && Enum.IsDefined(request.Guard):
+                        if (previous.Guards.GetValueOrDefault(request.Adapter) == request.Guard) return Status();
+                        var guards = new Dictionary<Guid, GuardMode>(previous.Guards);
+                        if (!guards.ContainsKey(request.Adapter) || request.Guard != GuardMode.Off)
+                            Available(request.Adapter, readAdapters(previous, false), previous, mustBeActivatable: false);
+                        if (request.Guard == GuardMode.Off) guards.Remove(request.Adapter);
+                        else guards[request.Adapter] = request.Guard;
+                        desired = previous with { Guards = guards };
+                        verify = false;
                         break;
                     default:
                         throw new InvalidOperationException("Invalid NetSwitch request.");
                 }
 
-                // A restart at any point before the final commit must re-establish the phone block.
-                var recovery = desired with { UsePhone = false, Pending = true };
-                Persist(recovery);
+                // Keep the last confirmed state on disk throughout preparation. Any process exit
+                // before the final commit reconciles back to this exact pair, active slot and guard map.
+                Persist(previous with { Pending = true });
                 try
                 {
-                    if (desired.UsePhone) policy.PreparePhone(desired.Ethernet, desired.Phone);
-                    else policy.Apply(desired.Ethernet, desired.Phone, false);
-                    VerifyRoutes(desired);
+                    policy.Apply(desired, preparing: true, switching: verify);
+                    if (verify) VerifyRoutes(desired);
                     Persist(desired);
-                    if (desired.UsePhone) policy.Apply(desired.Ethernet, desired.Phone, true);
+                    policy.Apply(desired);
                     policyError = null;
                 }
                 catch (Exception changeError)
                 {
-                    if (selection != recovery)
+                    if (selection?.Pending == false)
                     {
-                        // A failed disk write must never prevent the immediate attempt to block USB.
-                        selection = recovery;
-                        try { save(recovery); }
+                        // Undo policy immediately even if the first rollback marker cannot be written.
+                        selection = previous with { Pending = true };
+                        try { save(selection); }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                     }
                     ReconcileCore();
-                    return Status("Switch failed. " + changeError.Message + (policyError is null ? "" : " " + policyError));
+                    return Status("Change failed. " + changeError.Message + (policyError is null ? "" : " " + policyError));
                 }
                 return Status();
             }
@@ -94,12 +108,10 @@ internal sealed class SwitchController : IDisposable
 
     private void ReconcileCore()
     {
-        if (selection is null) return;
         try
         {
-            var safe = selection with { UsePhone = !selection.Pending && selection.UsePhone, Pending = false };
-            policy.Apply(safe.Ethernet, safe.Phone, safe.UsePhone);
-            if (selection.Pending) Persist(safe);
+            policy.Apply(selection);
+            if (selection is { Pending: true }) Persist(selection with { Pending = false });
             policyError = null;
         }
         catch (Exception ex) { policyError = "Network policy needs attention. " + ex.Message; }
@@ -111,7 +123,6 @@ internal sealed class SwitchController : IDisposable
         selection = next;
     }
 
-    // An adapter whose default route was suppressed can take a moment to publish it again.
     private void VerifyRoutes(Selection desired)
     {
         for (int attempt = 0; ; attempt++)
@@ -123,10 +134,15 @@ internal sealed class SwitchController : IDisposable
 
     public void Dispose() => policy.Dispose();
 
-    private static AdapterInfo Available(Guid id, AdapterInfo[] adapters, string name)
+    private static AdapterInfo Available(Guid id, AdapterInfo[] adapters, Selection previous, bool mustBeActivatable)
     {
-        var adapter = adapters.FirstOrDefault(a => a.Id == id && a.CanPair && a.Connected);
-        return adapter ?? throw new InvalidOperationException($"{name} is unavailable. Connect it and try again.");
+        var adapter = adapters.FirstOrDefault(a => a.Id == id && a.CanPair)
+            ?? throw new InvalidOperationException("The selected adapter is not available in Windows.");
+        if (mustBeActivatable && previous.Guards.GetValueOrDefault(id) == GuardMode.AllTraffic)
+            throw new InvalidOperationException($"{adapter.Name} has a full block. Remove it in adapter settings first.");
+        if (mustBeActivatable && !adapter.Connected)
+            throw new InvalidOperationException($"{adapter.Name} is disconnected.");
+        return adapter;
     }
 
     private Snapshot Status(string? error = null)

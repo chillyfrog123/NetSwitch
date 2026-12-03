@@ -4,6 +4,13 @@ using System.Security.Principal;
 using NetSwitch.Service;
 using NetSwitch.Shared;
 
+NetworkPolicyChecks.Run();
+if (args is ["--policy-only"])
+{
+    Console.WriteLine("Simulated native adapter policy and its write-ahead recovery journal passed.");
+    return;
+}
+
 NetworkChecks.Run();
 
 (int Family, int Index, long Cost)[] routes = [(2, 11, 20), (2, 11, 20), (2, 12, 30), (23, 12, 10)];
@@ -15,47 +22,9 @@ Require(AdapterStatus.Best(2, routes, _ => 12) == 12 && AdapterStatus.Best(2, ro
 
 var ethernet = Guid.NewGuid();
 var phone = Guid.NewGuid();
-var policy = new RecordingPolicy();
-bool connected = true;
-Selection? saved = null;
-bool rejectRecoveryWrite = false;
-AdapterInfo[] Adapters(Selection? current, bool verify)
-{
-    if (verify)
-        Require(!policy.PhonePermitted, "route verification occurs while USB remains blocked");
-    return [new(ethernet, "Wired", true, true, false, true), new(phone, "USB", connected, false, true, connected)];
-}
-void Save(Selection state)
-{
-    if (rejectRecoveryWrite && state.Pending && saved?.UsePhone == true)
-        throw new IOException("Simulated disk failure");
-    saved = state;
-}
-using var controller = new SwitchController(null, policy, Adapters, Save);
-var toggle = new Request("toggle", default, default);
-Snapshot Apply(Request request) => controller.Execute(request);
-Require(Apply(toggle).Error != null && saved is null, "toggle before pairing");
-Require(Apply(new("pair", ethernet, ethernet)).Error != null && saved is null, "same adapter");
-Require(Apply(new("pair", ethernet, phone)).Error == null && saved is { UsePhone: false, Pending: false }, "pair");
-connected = false;
-Require(Apply(toggle).Error != null && saved!.UsePhone == false && !policy.PhonePermitted, "target unavailable");
-connected = true;
-Require(Apply(toggle).UsePhone && policy.PhonePermitted, "select USB");
-Require(!Apply(toggle).UsePhone && !policy.PhonePermitted, "select wired");
-policy.FailOpening = true;
-rejectRecoveryWrite = true;
-Require(Apply(toggle).Error != null && saved is { UsePhone: false, Pending: false } && !policy.PhonePermitted,
-    "post-commit failure blocks USB even if rollback's first disk write fails");
-policy.FailOpening = false;
-rejectRecoveryWrite = false;
-var workers = Enumerable.Range(0, 10).Select(_ => Task.Run(() => Apply(toggle))).ToArray();
-Require((await Task.WhenAll(workers)).All(response => response.Error == null) &&
-    saved!.UsePhone == false && !policy.PhonePermitted, "simultaneous toggles are serialized");
-using (var recovering = new SwitchController(saved! with { UsePhone = true, Pending = true }, policy, Adapters, Save))
-{
-    recovering.Reconcile();
-    Require(saved is { UsePhone: false, Pending: false } && !policy.PhonePermitted, "interrupted switch at startup");
-}
+using var controller = new SwitchController(null, new RecordingPolicy(),
+    (_, _) => [new(ethernet, "Wired", true, true, false, true), new(phone, "Secondary", true, false, true, true)], _ => {});
+Require(controller.Execute(new("pair", ethernet, phone)).Error is null, "pair before pipe round-trip");
 
 var owner = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
 var permissions = PipeHost.Permissions(owner.Value);
@@ -97,7 +66,7 @@ using (var client = await Connect())
 stop.Cancel();
 try { await listening; }
 catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-Console.WriteLine("Controller, pipe framing, authorization rules and recovery checks passed.");
+Console.WriteLine("Route, controller integration, pipe framing and authorization checks passed.");
 
 static void Require(bool value, string message)
 {
@@ -106,13 +75,6 @@ static void Require(bool value, string message)
 
 sealed class RecordingPolicy : ISwitchPolicy
 {
-    internal bool PhonePermitted;
-    internal bool FailOpening;
-    public void Apply(Guid ethernet, Guid phone, bool usePhone)
-    {
-        PhonePermitted = usePhone;
-        if (usePhone && FailOpening) throw new IOException("Simulated policy error");
-    }
-    public void PreparePhone(Guid ethernet, Guid phone) => PhonePermitted = false;
+    public void Apply(Selection? state, bool preparing = false, bool switching = false) { }
     public void Dispose() { }
 }
