@@ -11,6 +11,12 @@ if (args is ["--adapter-read-only"])
     return;
 }
 
+if (args is ["--native-guard-ci"])
+{
+    NativeGuardChecks.Run();
+    return;
+}
+
 NetworkPolicyChecks.Run();
 if (args is ["--policy-only"])
 {

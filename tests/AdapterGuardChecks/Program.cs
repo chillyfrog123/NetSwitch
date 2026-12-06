@@ -35,6 +35,13 @@ Snapshot Pair(Guid first, Guid second) => controller.Execute(new("pair", first, 
 Snapshot Toggle() => controller.Execute(new("toggle", default, default));
 void Ok(bool result, string test) { if (!result) throw new Exception(test); }
 
+using (var onlyEthernet = new SwitchController(null, new MockPolicy(),
+    (_, _) => [new(a, "Only Ethernet", true, true, false, true)], _ => throw new Exception("Unsafe guard saved")))
+{
+    var blocked = onlyEthernet.Execute(new("guard", default, default) { Adapter = a, Guard = GuardMode.InternetOnly });
+    Ok(blocked.Error?.Contains("only known internet") == true,
+        "avoid guarding the preferred internet adapter with no known fallback and no active pairing");
+}
 Ok(Set(c, GuardMode.AllTraffic).Error is null && disk!.Guards[c] == GuardMode.AllTraffic, "guard before pairing");
 Ok(Pair(a, d).Error is null && Toggle().Error is not null, "known disconnected fallback allowed; cannot activate");
 Ok(Pair(a, b).Error is null && disk!.Active == a, "physical/virtual pair, no USB assumption");
@@ -56,6 +63,16 @@ using (var reopened = new SwitchController(pending, fake, Read, Save))
 {
     reopened.Reconcile();
     Ok(disk is { Pending: false } && disk.Active == a && fake.Effective(b) == GuardMode.InternetOnly, "restart restores confirmed selection");
+}
+using (var reopened = new SwitchController(pending, fake, Read, Save))
+{
+    fake.FailOnce = true;
+    var off = reopened.Execute(new("guard", default, default) { Adapter = b, Guard = GuardMode.Off });
+    Ok(off.Error is not null && disk is { Pending: true } && !disk.Guards.ContainsKey(b),
+        "Off remains the desired state even when recovery fails");
+    reopened.Reconcile();
+    Ok(disk is { Pending: false } && !disk.Guards.ContainsKey(b) && fake.Effective(b) == GuardMode.Off,
+        "retry releases the guard without reapplying the old block");
 }
 Ok(Set(a, GuardMode.AllTraffic).Error is null && fake.Effective(a) == GuardMode.AllTraffic, "explicit full block of selected adapter");
 Ok(Toggle().Error is null && fake.Effective(a) == GuardMode.AllTraffic, "switch away without undoing full block");

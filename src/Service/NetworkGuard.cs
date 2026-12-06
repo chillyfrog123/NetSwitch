@@ -254,9 +254,63 @@ internal sealed unsafe class NetworkGuard : IDisposable
         {
             var key = Sublayer;
             var result = FwpmSubLayerDeleteByKey0(engine, in key);
+            if (result == 0x8032000A) // FWP_E_IN_USE: a filter still references the sublayer.
+            {
+                Transaction(engine, () =>
+                {
+                    foreach (var filter in OwnedFilters(engine))
+                    {
+                        var deleted = FwpmFilterDeleteByKey0(engine, in filter);
+                        if (deleted != FilterMissing) Check(deleted);
+                    }
+                });
+                result = FwpmSubLayerDeleteByKey0(engine, in key);
+            }
             if (result != SublayerMissing) Check(result);
         }
         finally { FwpmEngineClose0(engine); }
+    }
+
+    // The local journal can miss stale filters from earlier installs. Restrict
+    // recovery to this app's sublayer, policy name, layer set and action types.
+    internal static int OwnedFilterCount()
+    {
+        Session session = new() { TransactionTimeout = 8000 };
+        Check(FwpmEngineOpen0(null, 10, 0, &session, out var engine));
+        try { return OwnedFilters(engine).Count; }
+        finally { FwpmEngineClose0(engine); }
+    }
+
+    private static HashSet<Guid> OwnedFilters(nint engine)
+    {
+        var owned = new HashSet<Guid>();
+        foreach (var layer in Layers)
+        {
+            FilterEnum template = new() { Layer = layer, Flags = 0x18, ActionMask = uint.MaxValue };
+            Check(FwpmFilterCreateEnumHandle0(engine, &template, out var enumeration));
+            try
+            {
+                while (true)
+                {
+                    Check(FwpmFilterEnum0(engine, enumeration, 128, out var entries, out var count));
+                    try
+                    {
+                        for (var i = 0; i < count; i++)
+                        {
+                            var filter = ((Filter**)entries)[i];
+                            if (filter->Sublayer == Sublayer && filter->Provider == 0 &&
+                                filter->Action.Type is Block or Permit && filter->Display.Name != null &&
+                                new string(filter->Display.Name) == "NetSwitch adapter policy")
+                                owned.Add(filter->Key);
+                        }
+                    }
+                    finally { if (entries != 0) FwpmFreeMemory0(ref entries); }
+                    if (count < 128) break;
+                }
+            }
+            finally { Check(FwpmFilterDestroyEnumHandle0(engine, enumeration)); }
+        }
+        return owned;
     }
 
     public void Dispose() => ClosePermits();
@@ -294,6 +348,16 @@ internal sealed unsafe class NetworkGuard : IDisposable
         internal ActionType Action; internal Context Context; internal nint Reserved; internal ulong Id; internal Value EffectiveWeight;
     }
 
+    [StructLayout(LayoutKind.Sequential)] private struct FilterEnum
+    {
+        internal nint Provider; internal Guid Layer; internal uint Type, Flags;
+        internal nint ProviderContext; internal uint Count; internal nint Conditions;
+        internal uint ActionMask; internal nint Callout;
+    }
+
+    [DllImport("fwpuclnt.dll")] private static extern uint FwpmFilterCreateEnumHandle0(nint engine, FilterEnum* template, out nint enumeration);
+    [DllImport("fwpuclnt.dll")] private static extern uint FwpmFilterEnum0(nint engine, nint enumeration, uint requested, out nint entries, out uint count);
+    [DllImport("fwpuclnt.dll")] private static extern uint FwpmFilterDestroyEnumHandle0(nint engine, nint enumeration);
     [DllImport("fwpuclnt.dll")] private static extern uint FwpmEngineOpen0(char* server, uint auth, nint identity, Session* session, out nint engine);
     [DllImport("fwpuclnt.dll")] private static extern uint FwpmEngineClose0(nint engine);
     [DllImport("fwpuclnt.dll")] private static extern uint FwpmFilterAdd0(nint engine, Filter* filter, nint security, out ulong id);

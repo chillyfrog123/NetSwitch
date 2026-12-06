@@ -57,7 +57,10 @@ internal sealed class NetworkPolicy(string journalFile, INetworkOperations netwo
         var full = guards.Where(kv => kv.Value == GuardMode.AllTraffic).Select(kv => kv.Key).ToHashSet();
         var internet = guards.Where(kv => kv.Value == GuardMode.InternetOnly && kv.Key != active)
             .Select(kv => kv.Key).ToHashSet();
-        var stage = internet.Union(full).Union(journal.FilterAdapters).ToHashSet();
+        // Tracked IDs are cleanup candidates, not a reason to recreate a block.
+        // Only a switch in preparation preserves the old committed protection.
+        var stage = internet.Union(full).ToHashSet();
+        if (preparing) stage.UnionWith(journal.InternetBlocks.Union(journal.FullBlocks));
         if (preparing && switching && guards.GetValueOrDefault(active) == GuardMode.InternetOnly)
             stage.Add(active);
 
@@ -76,7 +79,8 @@ internal sealed class NetworkPolicy(string journalFile, INetworkOperations netwo
         network.SetBlocks(stageLuids, journal.FilterAdapters);
         // LAN exceptions are dynamic and must be identity-checked each time.
         // Old LAN permits survive preparation. Full block never creates permits.
-        var allowLan = internet.Union(journal.InternetBlocks).ToHashSet();
+        var allowLan = internet.ToHashSet();
+        if (preparing) allowLan.UnionWith(journal.InternetBlocks);
         if (preparing && switching && guards.GetValueOrDefault(active) == GuardMode.InternetOnly)
             allowLan.Add(active);
         network.AllowLocal(stageLuids.Where(kv => allowLan.Contains(kv.Key) && !full.Contains(kv.Key)).ToDictionary());

@@ -38,7 +38,20 @@ internal sealed class SwitchController : IDisposable
                 if (request.Action == "status" && emptyPair && noGuardPayload) return Status();
 
                 var previous = selection ?? Selection.Empty;
-                if (previous.Pending) throw new InvalidOperationException("NetSwitch is recovering the previous configuration.");
+                // Explicit Off is a recovery action, even while rollback is stuck.
+                // Persist that intent first so a failure or reboot cannot reapply this guard.
+                if (request.Action == "guard" && emptyPair && request.Adapter != Guid.Empty && request.Guard == GuardMode.Off)
+                {
+                    if (!previous.Pending && !previous.Guards.ContainsKey(request.Adapter) && policyError is null)
+                        return Status();
+                    var unguarded = new Dictionary<Guid, GuardMode>(previous.Guards);
+                    unguarded.Remove(request.Adapter);
+                    Persist(previous with { Guards = unguarded, Pending = true });
+                    ReconcileCore();
+                    return Status();
+                }
+
+                if (previous.Pending) throw new InvalidOperationException("NetSwitch is recovering the previous configuration. You can still turn Data Guard off.");
                 Selection desired;
                 bool verify;
                 switch (request.Action)
@@ -61,10 +74,13 @@ internal sealed class SwitchController : IDisposable
                     case "guard" when emptyPair && request.Adapter != Guid.Empty && Enum.IsDefined(request.Guard):
                         if (previous.Guards.GetValueOrDefault(request.Adapter) == request.Guard) return Status();
                         var guards = new Dictionary<Guid, GuardMode>(previous.Guards);
-                        if (!guards.ContainsKey(request.Adapter) || request.Guard != GuardMode.Off)
-                            Available(request.Adapter, readAdapters(previous, false), previous, mustBeActivatable: false);
-                        if (request.Guard == GuardMode.Off) guards.Remove(request.Adapter);
-                        else guards[request.Adapter] = request.Guard;
+                        var current = readAdapters(previous, false);
+                        var adapter = Available(request.Adapter, current, previous, mustBeActivatable: false);
+                        if (request.Guard == GuardMode.InternetOnly && adapter.Id != previous.Active &&
+                            (adapter.UsingV4 || adapter.UsingV6) &&
+                            !current.Any(other => other.Id != adapter.Id && other.Connected && other.HasInternet))
+                            throw new InvalidOperationException("This adapter carries your only known internet connection. Select it as active or connect another adapter before blocking it.");
+                        guards[request.Adapter] = request.Guard;
                         desired = previous with { Guards = guards };
                         verify = false;
                         break;
