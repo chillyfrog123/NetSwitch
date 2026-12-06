@@ -19,6 +19,8 @@ dotnet run --project tests/ManualServiceChecks -c Release
 ./build.ps1
 ```
 
-The build creates a self-contained x64 MSI in `outputs`. `Directory.Build.props` sets the shared product version; use a strictly increasing three-part version for packaged releases, including any build intended to upgrade an installed preview. Supply the optional `-PreviousPackagePath` argument to compare upgrade metadata with an older MSI.
+The build creates a self-contained x64 MSI in `outputs`. `Directory.Build.props` sets the shared product version; use a strictly increasing three-part version for packaged releases, including any build intended to upgrade an installed preview. For a release, commit the version bump first, then run `./build.ps1 -ReleaseTag vX.Y.Z`. The tag must match the product version, the checkout must be clean, and both executables must embed the checkout’s commit. GitHub Actions enforces the same rules on tag builds. Supply the optional `-PreviousPackagePath` argument to compare upgrade metadata with an older MSI.
+
+The public release sequence is `0.1.1`, `0.1.2`, `0.2.0`, `0.2.1`, `0.5.1`, then `0.5.2`. Each published MSI and source tag matches its version. `0.5.0` was an unpublished local build; `0.5.1` was chosen to upgrade it in place. The gap does not represent missing GitHub releases. The original 0.5.1 executables were built before the release commit and therefore report the previous commit ID in their build metadata. Version 0.5.2 adds release checks to prevent that discrepancy; older tags and binaries remain unchanged.
 
 The test executables exercise switching and recovery with simulated policy changes, local IPC, route classification and release-check timing. Hardware acceptance requires two live connections and packet capture during switching, USB reconnect, Ethernet loss and reboot. Those scenarios and an installed upgrade still require verification.
