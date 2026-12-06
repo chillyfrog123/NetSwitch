@@ -15,4 +15,3 @@ public sealed record Request(string Action, Guid Ethernet, Guid Phone)
     public Guid Adapter { get; init; }
     public GuardMode Guard { get; init; }
 }
-

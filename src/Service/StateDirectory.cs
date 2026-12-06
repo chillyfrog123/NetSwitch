@@ -75,4 +75,3 @@ internal static class StateDirectory
                 throw new UnauthorizedAccessException("NetSwitch state requires administrator-only write access.");
     }
 }
-
