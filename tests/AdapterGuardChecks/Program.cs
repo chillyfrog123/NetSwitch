@@ -2,6 +2,7 @@ using NetSwitch.Service;
 using NetSwitch.Shared;
 
 TrayStateChecks.Run();
+ServiceStartupChecks.Run();
 
 var a = Guid.NewGuid();
 var b = Guid.NewGuid();

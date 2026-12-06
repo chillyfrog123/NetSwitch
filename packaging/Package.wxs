@@ -43,7 +43,7 @@
           <Shortcut Id="StartMenu" Name="NetSwitch" Directory="ProgramMenuFolder" Advertise="yes" WorkingDirectory="TrayDir" />
         </File>
         <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="NetSwitch"
-                       Value="&quot;[#TrayExe]&quot;" Type="string" />
+                       Value="&quot;[#TrayExe]&quot; --autostart" Type="string" />
       </Component>
       <Files Include="$(Payload)\Tray\**"><Exclude Files="$(Payload)\Tray\NetSwitch.Tray.exe" /></Files>
     </ComponentGroup>

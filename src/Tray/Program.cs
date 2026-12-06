@@ -9,13 +9,18 @@ namespace NetSwitch.Tray;
 internal static class Program
 {
     [STAThread]
-    public static void Main()
+    public static void Main(string[] args)
     {
         using var instance = new Mutex(true, @"Local\NetSwitch.Manual.Tray", out bool first);
-        if (!first) return;
+        bool interactive = !args.Contains("--autostart", StringComparer.Ordinal);
+        if (!first)
+        {
+            if (interactive) _ = ServiceStartup.TryStart(allowElevation: true);
+            return;
+        }
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         using var tray = new TrayHost(app);
-        app.Startup += (_, _) => tray.Start();
+        app.Startup += (_, _) => tray.Start(interactive);
         app.Run();
     }
 }
@@ -52,7 +57,7 @@ internal sealed class TrayHost : IDisposable
         releases.Changed += ReleaseChanged;
     }
 
-    internal void Start()
+    internal void Start(bool interactive)
     {
         window.InitializeHotkey();
         icon.Text = "NetSwitch  Reading network status";
@@ -60,8 +65,16 @@ internal sealed class TrayHost : IDisposable
         icon.Visible = true;
         releases.Start();
         window.UpdateRelease();
+        _ = StartAndReadStatus(interactive);
+    }
+
+    private async Task StartAndReadStatus(bool interactive)
+    {
+        var issue = await Task.Run(() => ServiceStartup.TryStart(interactive));
+        if (disposed) return;
         poll.Start();
-        _ = Request("status");
+        await Request("status");
+        if (!disposed && issue is not null && lastStatusError is not null) Report(issue, interactive, true);
     }
 
     private void ReleaseChanged(object? sender, EventArgs e)

@@ -4,6 +4,13 @@ using System.Security.Principal;
 using NetSwitch.Service;
 using NetSwitch.Shared;
 
+if (args is ["--adapter-read-only"])
+{
+    var adapters = AdapterStatus.Read(null);
+    Console.WriteLine($"Read-only adapter scan: {adapters.Length} total, {adapters.Count(adapter => adapter.IsPhysical)} physical.");
+    return;
+}
+
 NetworkPolicyChecks.Run();
 if (args is ["--policy-only"])
 {

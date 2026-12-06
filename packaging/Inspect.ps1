@@ -83,7 +83,7 @@ try {
     Assert-Value "SELECT Type FROM CustomAction WHERE Action='RestoreNetwork'" '3090'
     Assert-Value "SELECT Condition FROM InstallExecuteSequence WHERE Action='RestoreNetwork'" 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE'
     Assert-Value "SELECT Value FROM Registry WHERE Name='OwnerSid'" '[EffectiveOwner]'
-    Assert-Value "SELECT Value FROM Registry WHERE Name='NetSwitch'" '"[#TrayExe]"'
+    Assert-Value "SELECT Value FROM Registry WHERE Name='NetSwitch'" '"[#TrayExe]" --autostart'
     foreach ($id in @('ServiceExe', 'TrayExe')) {
         Assert-Value "SELECT Version FROM File WHERE File='$id'" "$Version.0"
     }

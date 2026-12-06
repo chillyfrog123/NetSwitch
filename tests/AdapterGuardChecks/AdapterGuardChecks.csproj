@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Tray/TrayState.cs" Link="TrayState.cs" />
+    <Compile Include="../../src/Tray/ServiceStartup.cs" Link="ServiceStartup.cs" />
     <Compile Include="../../src/Service/SwitchController.cs" Link="SwitchController.cs" />
     <Compile Include="../../src/Service/SelectionStore.cs" Link="SelectionStore.cs" />
     <Compile Include="../../src/Shared/AdapterContracts.cs" Link="AdapterContracts.cs" />
