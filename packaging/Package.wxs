@@ -1,8 +1,14 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="NetSwitch" Manufacturer="NetSwitch contributors" Version="$(ReleaseVersion)"
            UpgradeCode="81050C52-7CE0-4A34-AE61-1D04B0EA6DA3" Scope="perMachine" InstallerVersion="500">
-    <MajorUpgrade Schedule="afterInstallInitialize" IgnoreLanguage="yes"
-                  DowngradeErrorMessage="A newer version of NetSwitch is already installed." />
+    <!-- Keep separate version ranges so the wizard can distinguish a downgrade. -->
+    <Upgrade Id="81050C52-7CE0-4A34-AE61-1D04B0EA6DA3">
+      <UpgradeVersion Maximum="$(ReleaseVersion)" IncludeMaximum="no" IncludeMinimum="no"
+                      MigrateFeatures="yes" Property="WIX_UPGRADE_DETECTED" />
+      <UpgradeVersion Minimum="$(ReleaseVersion)" IncludeMinimum="no"
+                      MigrateFeatures="yes" Property="NETSWITCH_NEWER" />
+    </Upgrade>
+    <Property Id="NETSWITCH_ALLOW_DOWNGRADE" Secure="yes" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
     <UIRef Id="ManualSetup" />
     <Property Id="WINDOWS_MAJOR" Secure="yes">
@@ -29,7 +35,7 @@
     </Property>
     <SetProperty Id="EffectiveOwner" Value="[UserSID]" Before="CostFinalize" Sequence="execute" />
     <SetProperty Id="EffectiveOwner" Action="KeepOwner" Value="[PRIOR_OWNER_SID]" After="SetEffectiveOwner"
-                 Sequence="execute" Condition="PRIOR_OWNER_SID AND (Installed OR WIX_UPGRADE_DETECTED)" />
+                 Sequence="execute" Condition="PRIOR_OWNER_SID AND (Installed OR WIX_UPGRADE_DETECTED OR NETSWITCH_NEWER)" />
 
     <ComponentGroup Id="TrayPayload" Directory="TrayDir">
       <Component Id="TrayProgram" Guid="*">
@@ -59,7 +65,12 @@
 
     <CustomAction Id="RestoreNetwork" FileRef="ServiceExe" ExeCommand="--cleanup"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="RequireDowngradeConsent"
+                  Error="A newer version of NetSwitch is installed. Open NetSwitch Setup to confirm installing an older version." />
     <InstallExecuteSequence>
+      <Custom Action="RequireDowngradeConsent" Before="InstallInitialize"
+              Condition="NOT Installed AND NETSWITCH_NEWER AND (UILevel &lt;&gt; 5 OR NETSWITCH_ALLOW_DOWNGRADE &lt;&gt; 1)" />
+      <RemoveExistingProducts After="InstallInitialize" />
       <Custom Action="RestoreNetwork" After="StopServices" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
     <Feature Id="Complete" Title="NetSwitch" Level="1">

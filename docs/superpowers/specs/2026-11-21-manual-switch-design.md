@@ -30,7 +30,7 @@ The approved layout uses a rounded tray-anchored popout. Place the editable keyb
 
 The signed-in tray process checks the latest stable release of chillyfrog123/NetSwitch on first use and every six hours, including overdue checks after sleep. Opening the popout must not trigger extra requests. When current, display a disabled "Up to date" button with the panel background. For a newer release, show the version and enable the button to open its GitHub release page. The user downloads and runs the MSI manually. Distinguish failed checks from confirmed current status.
 
-Ship a per-machine x64 MSI. Detect prior versions, label the action Update, preserve settings created by the rebuild and block downgrades. Start the service at boot and launch the tray at user sign-in.
+Ship a per-machine x64 MSI. Detect prior versions, label the action Update, preserve settings created by the rebuild and warn before an interactive downgrade. Unattended downgrades are rejected. Start the service at boot and launch the tray at user sign-in.
 
 Preserve the four uncommitted installer edits separately before replacing tracked content in the existing GitHub repository. Keep Git history through an ordinary replacement commit. The first release focuses on the tray workflow.
 

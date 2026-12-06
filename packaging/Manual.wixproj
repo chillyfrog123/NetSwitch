@@ -1,5 +1,9 @@
 <Project Sdk="WixToolset.Sdk/6.0.2">
   <PropertyGroup>
+    <!-- ICE61 assumes all newer related products are detect-only. This package can
+         replace one only after full-UI consent; Inspect.ps1 validates that gate
+         and both strict version ranges. All other ICE checks stay enabled. -->
+    <SuppressIces>$(SuppressIces);ICE61</SuppressIces>
     <InstallerPlatform>x64</InstallerPlatform>
     <Cultures>en-US</Cultures>
     <OutputName>NetSwitch-$(Version)-win-x64</OutputName>

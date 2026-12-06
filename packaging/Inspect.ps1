@@ -36,14 +36,31 @@ try {
     Assert-Value "SELECT Value FROM Property WHERE Property='ALLUSERS'" '1'
     Assert-Value "SELECT UpgradeCode FROM Upgrade WHERE ActionProperty='WIX_UPGRADE_DETECTED'" '{81050C52-7CE0-4A34-AE61-1D04B0EA6DA3}'
     $upgrade = "FROM Upgrade WHERE ActionProperty='WIX_UPGRADE_DETECTED'"
-    $downgrade = "FROM Upgrade WHERE ActionProperty='WIX_DOWNGRADE_DETECTED'"
     Assert-Value "SELECT VersionMax $upgrade" $Version
     Assert-Value "SELECT VersionMin $upgrade" ''
     Assert-Value "SELECT Attributes $upgrade" '1'
     Assert-Value "SELECT Language $upgrade" ''
+    $downgrade = "FROM Upgrade WHERE ActionProperty='NETSWITCH_NEWER'"
+    Assert-Value "SELECT UpgradeCode $downgrade" '{81050C52-7CE0-4A34-AE61-1D04B0EA6DA3}'
     Assert-Value "SELECT VersionMin $downgrade" $Version
-    Assert-Value "SELECT Attributes $downgrade" '2'
-    Assert-Value 'SELECT Condition FROM LaunchCondition' 'NOT WIX_DOWNGRADE_DETECTED'
+    Assert-Value "SELECT VersionMax $downgrade" ''
+    Assert-Value "SELECT Attributes $downgrade" '1'
+    Assert-Value "SELECT Condition FROM InstallExecuteSequence WHERE Action='RequireDowngradeConsent'" 'NOT Installed AND NETSWITCH_NEWER AND (UILevel <> 5 OR NETSWITCH_ALLOW_DOWNGRADE <> 1)'
+    if (@(Read-Column 'SELECT Condition FROM LaunchCondition') -contains 'NOT WIX_DOWNGRADE_DETECTED') { throw 'Downgrade remains hard-blocked before the warning.' }
+    Assert-Value "SELECT Text FROM Control WHERE Dialog_='ManualWelcome' AND Control='Downgrade'" 'Install older'
+    Assert-Value "SELECT Condition FROM ControlCondition WHERE Dialog_='ManualWelcome' AND Control_='Downgrade' AND Action='Show'" 'NETSWITCH_NEWER'
+    Assert-Value "SELECT Argument FROM ControlEvent WHERE Dialog_='ManualWelcome' AND Control_='Downgrade' AND Event='[NETSWITCH_ALLOW_DOWNGRADE]'" '1'
+    $secure = (Read-Column "SELECT Value FROM Property WHERE Property='SecureCustomProperties'") -split ';'
+    foreach ($property in @('WIX_UPGRADE_DETECTED','NETSWITCH_NEWER','NETSWITCH_ALLOW_DOWNGRADE')) {
+        if ($property -notin $secure) { throw "Missing secure installer property: $property" }
+    }
+    $previous = 0
+    foreach ($action in @('FindRelatedProducts','RequireDowngradeConsent','InstallInitialize','RemoveExistingProducts')) {
+        $order = [int](Read-Column "SELECT Sequence FROM InstallExecuteSequence WHERE Action='$action'")
+        if ($order -le $previous) { throw "Incorrect downgrade action ordering at $action." }
+        $previous = $order
+    }
+    Assert-Value "SELECT Condition FROM ControlCondition WHERE Dialog_='ManualWelcome' AND Control_='Cancel' AND Action='Default'" 'NETSWITCH_NEWER'
     if ($PreviousPackagePath) {
         $prior = $installer.OpenDatabase((Resolve-Path -LiteralPath $PreviousPackagePath).Path, 0)
         try {
@@ -59,7 +76,7 @@ try {
         } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($prior) }
     }
     Assert-Value "SELECT Text FROM Control WHERE Dialog_='ManualWelcome' AND Control='Update'" 'Update'
-    Assert-Value "SELECT Condition FROM ControlCondition WHERE Dialog_='ManualWelcome' AND Control_='Update' AND Action='Show'" 'WIX_UPGRADE_DETECTED'
+    Assert-Value "SELECT Condition FROM ControlCondition WHERE Dialog_='ManualWelcome' AND Control_='Update' AND Action='Show'" 'WIX_UPGRADE_DETECTED AND NOT NETSWITCH_NEWER'
     Assert-Value "SELECT StartType FROM ServiceInstall WHERE Name='NetSwitch.Manual'" '2'
     Assert-Value "SELECT Event FROM ServiceControl WHERE Name='NetSwitch.Manual'" '163'
     Assert-Value "SELECT Target FROM CustomAction WHERE Action='RestoreNetwork'" '--cleanup'
