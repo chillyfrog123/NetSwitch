@@ -7,7 +7,11 @@ internal static class NetworkPolicyChecks
     {
         var path = Path.Combine(Path.GetTempPath(), "NetSwitch-check-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(path);
-        try { Verify(Path.Combine(path, "network.json")); }
+        try
+        {
+            Verify(Path.Combine(path, "network.json"));
+            VerifyIndependentRecovery(Path.Combine(path, "recovery.json"));
+        }
         finally { Directory.Delete(path, recursive: true); }
     }
 
@@ -101,6 +105,75 @@ internal static class NetworkPolicyChecks
         }
     }
 
+    private static void VerifyIndependentRecovery(string journal)
+    {
+        Guid a = Guid.NewGuid(), b = Guid.NewGuid(), c = Guid.NewGuid(), d = Guid.NewGuid();
+        var network = new FakeNetwork(a, b, c, d);
+        var selected = new Selection([new(a, "A"), new(b, "B"), new(c, "C"), new(d, "D")], c, false);
+        var guarded = selected with { Guards = new()
+        {
+            [a] = GuardMode.InternetOnly, [b] = GuardMode.AllTraffic, [d] = GuardMode.AllTraffic
+        } };
+        var released = selected with { Guards = new() { [a] = GuardMode.InternetOnly }, PendingGuardOff = [b, d], Pending = true };
+
+        using (var policy = new NetworkPolicy(journal, network))
+        {
+            policy.Apply(selected);
+            foreach (ushort family in new[] { NetworkInterfaces.IPv4, NetworkInterfaces.IPv6 })
+            {
+                Assert(network.Settings[(c, family)].Metric == 1, "The third selected adapter can be active.");
+                Assert(network.Settings[(d, family)].Metric == 60000, "Route preference includes the fourth selection.");
+            }
+
+            var originalLuid = network.Luids[b];
+            network.Luids[b] = network.Luids[a];
+            ExpectNetworkFailure(() => policy.Apply(guarded));
+            Assert(network.Enabled[b] && network.Enabled[d] && network.Blocked.Count == 0,
+                "Ambiguous Windows interface identities must fail before applying any requested guard.");
+            network.Luids[b] = originalLuid;
+
+            policy.Apply(guarded);
+            network.BeforeEnable = id =>
+            {
+                if (id == b) throw new IOException("Device B is restarting.");
+            };
+            ExpectNetworkFailure(() => policy.Apply(released));
+            Assert(network.Enabled[d] && !network.Enabled[b] && network.Blocked.SetEquals([a]),
+                "A failed enable on B must not strand D or clear the retained guard on A.");
+
+            network.BeforeEnable = null;
+            network.FailedLookup = a;
+            ExpectNetworkFailure(() => policy.Apply(released));
+            Assert(network.Enabled[b] && network.Blocked.SetEquals([a]),
+                "The pending Off restores B before an unrelated guard fails identity lookup.");
+
+            network.FailedLookup = null;
+            policy.Apply(guarded);
+            network.Enabled.Remove(b); // The disabled device was physically unplugged.
+            policy.Apply(released);
+            Assert(!network.Enabled.ContainsKey(b) && network.Enabled[d] && network.Blocked.SetEquals([a]),
+                "Removing a missing adapter's filters must preserve other guards.");
+            Assert(policy.DisabledAdapters.SequenceEqual([b]), "Only the missing adapter should still need enabling.");
+        }
+
+        // Reconnect after Off has been accepted and its controller marker cleared.
+        network.Enabled[b] = false;
+        using var restarted = new NetworkPolicy(journal, network);
+        restarted.Apply(released with { Pending = false, PendingGuardOff = [] });
+        Assert(network.Enabled[b] && restarted.DisabledAdapters.Count == 0,
+            "Off must remember ownership across a restart and complete recovery when the adapter returns.");
+        restarted.Apply(Selection.Empty);
+        Assert(network.Blocked.Count == 0 && network.Settings.Values.All(value => value.Agrees(FakeNetwork.Default)),
+            "Removing all selections and guards should restore the original settings on every adapter.");
+    }
+
+    private static void ExpectNetworkFailure(Action action)
+    {
+        try { action(); }
+        catch (IOException) { return; }
+        throw new InvalidOperationException("The simulated network failure must be reported for retry.");
+    }
+
     private static void Assert(bool value, string message)
     {
         if (!value) throw new InvalidOperationException(message);
@@ -109,7 +182,8 @@ internal static class NetworkPolicyChecks
     private sealed class FakeNetwork : INetworkOperations
     {
         internal static readonly InterfaceSettings Default = new(true, 25, false);
-        private readonly Dictionary<Guid, ulong> luids;
+        internal Dictionary<Guid, ulong> Luids { get; }
+        internal Guid? FailedLookup { get; set; }
         internal Dictionary<Guid, bool> Enabled { get; }
         internal Dictionary<(Guid, ushort), InterfaceSettings> Settings { get; } = [];
         internal HashSet<Guid> Blocked { get; private set; } = [];
@@ -120,14 +194,18 @@ internal static class NetworkPolicyChecks
 
         internal FakeNetwork(params Guid[] adapters)
         {
-            luids = adapters.Select((adapter, index) => (adapter, index)).ToDictionary(x => x.adapter, x => (ulong)x.index + 1);
+            Luids = adapters.Select((adapter, index) => (adapter, index)).ToDictionary(x => x.adapter, x => (ulong)x.index + 1);
             Enabled = adapters.ToDictionary(adapter => adapter, _ => true);
             foreach (var adapter in adapters)
                 foreach (ushort family in new[] { NetworkInterfaces.IPv4, NetworkInterfaces.IPv6 })
                     Settings[(adapter, family)] = Default;
         }
 
-        public ulong? Lookup(Guid adapter) => luids.TryGetValue(adapter, out ulong luid) ? luid : null;
+        public ulong? Lookup(Guid adapter)
+        {
+            if (adapter == FailedLookup) throw new IOException("Adapter identity is temporarily unavailable.");
+            return Enabled.ContainsKey(adapter) && Luids.TryGetValue(adapter, out ulong luid) ? luid : null;
+        }
         public bool? IsEnabled(Guid adapter) => Enabled.TryGetValue(adapter, out bool enabled) ? enabled : null;
 
         public void SetEnabled(Guid adapter, bool enabled, Action? beforeChange = null, bool allowMissing = false)

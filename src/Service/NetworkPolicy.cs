@@ -37,6 +37,8 @@ internal sealed class NetworkPolicy(string journalFile, INetworkOperations netwo
 {
     internal NetworkPolicy() : this(Path.Combine(StateDirectory.Path, "network.json"), new WindowsNetworkOperations()) { }
 
+    public IReadOnlyCollection<Guid> DisabledAdapters { get; private set; } = [];
+
     private sealed record Entry(Guid Adapter, ushort Family, InterfaceSettings Original, InterfaceSettings Last, InterfaceSettings? Pending);
     private sealed record Journal(Dictionary<Guid, ulong> PhoneLuids, List<Entry> Entries)
     {
@@ -52,7 +54,11 @@ internal sealed class NetworkPolicy(string journalFile, INetworkOperations netwo
     // though its routes are installed for verification.
     public void Apply(Selection? selection, bool preparing = false, bool switching = false)
     {
-        if (selection is null && !File.Exists(journalFile)) return;
+        if (selection is null && !File.Exists(journalFile))
+        {
+            DisabledAdapters = [];
+            return;
+        }
         var journal = Load();
         var guards = selection?.Guards ?? [];
         var active = selection?.Active ?? Guid.Empty;
@@ -253,9 +259,12 @@ internal sealed class NetworkPolicy(string journalFile, INetworkOperations netwo
 
     private Journal Load()
     {
-        if (!File.Exists(journalFile)) return new([], []);
-        return JsonSerializer.Deserialize<Journal>(File.ReadAllBytes(journalFile)) is { PhoneLuids: not null, Entries: not null, FilterAdapters: not null, InternetBlocks: not null, FullBlocks: not null, DisabledAdapters: not null } state
-            ? state : throw new InvalidDataException("The network settings journal could not be read.");
+        var journal = File.Exists(journalFile)
+            ? JsonSerializer.Deserialize<Journal>(File.ReadAllBytes(journalFile)) : new Journal([], []);
+        if (journal is not { PhoneLuids: not null, Entries: not null, FilterAdapters: not null, InternetBlocks: not null, FullBlocks: not null, DisabledAdapters: not null })
+            throw new InvalidDataException("The network settings journal could not be read.");
+        DisabledAdapters = journal.DisabledAdapters;
+        return journal;
     }
 
     private void Save(Journal journal)

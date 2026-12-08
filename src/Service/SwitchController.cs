@@ -4,6 +4,7 @@ namespace NetSwitch.Service;
 
 internal interface ISwitchPolicy : IDisposable
 {
+    IReadOnlyCollection<Guid> DisabledAdapters => Array.Empty<Guid>();
     void Apply(Selection? selection, bool preparing = false, bool switching = false);
 }
 
@@ -49,12 +50,15 @@ internal sealed class SwitchController : IDisposable
                         var releasing = new HashSet<Guid>(previous.PendingGuardOff) { request.Adapter };
                         Persist(previous with { Guards = unguarded, PendingGuardOff = releasing, Pending = true });
                     }
-                    if (selection?.Pending == true || policyError is not null) ReconcileCore();
+                    if (selection?.Pending == true || policyError is not null || previous.PendingGuardOff.Contains(request.Adapter) ||
+                        policy.DisabledAdapters.Contains(request.Adapter))
+                        ReconcileCore();
                     return Status();
                 }
 
                 if (previous.Pending) throw new InvalidOperationException("NetSwitch is recovering the previous configuration. You can still turn Data Guard off.");
                 Selection desired;
+                AdapterInfo? disabling = null;
                 switch (request.Action)
                 {
                     case "select" when emptyPair && noGuardPayload && request.SelectedAdapters is { } ids:
@@ -87,7 +91,11 @@ internal sealed class SwitchController : IDisposable
                         if (request.Guard == GuardMode.AllTraffic || adapter.Id != previous.Active)
                             CheckGuardFallback(adapter, current, previous, request.Guard);
                         var guards = new Dictionary<Guid, GuardMode>(previous.Guards) { [request.Adapter] = request.Guard };
-                        desired = previous with { Guards = guards };
+                        if (request.Guard == GuardMode.AllTraffic && adapter.Connected) disabling = adapter;
+                        var names = new Dictionary<Guid, string>(previous.GuardNames) { [request.Adapter] = adapter.Name };
+                        var pendingOff = new HashSet<Guid>(previous.PendingGuardOff);
+                        pendingOff.Remove(request.Adapter);
+                        desired = previous with { Guards = guards, GuardNames = names, PendingGuardOff = pendingOff };
                         break;
                     default:
                         throw new InvalidOperationException("Invalid NetSwitch request.");
@@ -100,9 +108,11 @@ internal sealed class SwitchController : IDisposable
                 {
                     policy.Apply(desired, preparing: true, switching: verify);
                     if (verify) VerifyRoutes(desired);
+                    // A VPN or virtual switch may have depended on the adapter Windows just disabled.
+                    if (disabling is not null)
+                        CheckGuardFallback(disabling, readAdapters(desired, false), desired, GuardMode.AllTraffic);
                     Persist(desired);
-                    policy.Apply(desired);
-                    policyError = null;
+                    ApplyConfirmedPolicy();
                 }
                 catch (Exception changeError)
                 {
@@ -129,13 +139,24 @@ internal sealed class SwitchController : IDisposable
 
     private void ReconcileCore()
     {
-        try
-        {
-            policy.Apply(selection);
-            if (selection is { Pending: true }) Persist(selection with { Pending = false, PendingGuardOff = [] });
-            policyError = null;
-        }
+        try { ApplyConfirmedPolicy(); }
         catch (Exception ex) { policyError = "Network policy needs attention. " + ex.Message; }
+    }
+
+    private void ApplyConfirmedPolicy()
+    {
+        policy.Apply(selection);
+        var saved = selection ?? Selection.Empty;
+        var releasing = policy.DisabledAdapters.Except(saved.Guards.Keys).ToHashSet();
+        // Missing devices remain in the native undo journal. Their pending Off controls
+        // survive restarts independently of the global switch transaction.
+        if (saved.Pending || !saved.PendingGuardOff.SetEquals(releasing))
+            Persist(saved with
+            {
+                Pending = false, PendingGuardOff = releasing,
+                GuardNames = saved.GuardNames.Where(kv => saved.Guards.ContainsKey(kv.Key) || releasing.Contains(kv.Key)).ToDictionary()
+            });
+        policyError = null;
     }
 
     private void Persist(Selection next)
@@ -177,7 +198,8 @@ internal sealed class SwitchController : IDisposable
         else if (ids.Contains(previous.Active))
             active = previous.Active;
         else
-            active = ids.FirstOrDefault(id => known.TryGetValue(id, out var a) && CanActivate(a, previous));
+            active = ids.FirstOrDefault(id => known.TryGetValue(id, out var a) && CanActivate(a, previous) &&
+                (a.UsingV4 || a.UsingV6 || a.HasInternet));
         // Removing the final active selection can resume a paused internet-only block.
         if (active == Guid.Empty && previous.Guards.GetValueOrDefault(previous.Active) == GuardMode.InternetOnly &&
             current.FirstOrDefault(a => a.Id == previous.Active) is { } losingPreference)
@@ -207,9 +229,12 @@ internal sealed class SwitchController : IDisposable
         if (!carriesInternet && mode != GuardMode.AllTraffic) return;
 
         bool usableFallback = current.Any(other => other.Id != adapter.Id && other.Connected &&
-            (!carriesInternet || other.HasInternet) &&
-            (previous.Guards.GetValueOrDefault(other.Id) == GuardMode.Off ||
-            (previous.Guards[other.Id] == GuardMode.InternetOnly && previous.Active == other.Id)));
+            (!carriesInternet || other.HasInternet) && previous.Guards.GetValueOrDefault(other.Id) switch
+            {
+                GuardMode.Off => true,
+                GuardMode.InternetOnly => previous.Active == other.Id,
+                _ => false
+            });
         if (!usableFallback)
             throw new InvalidOperationException(carriesInternet
                 ? "This adapter is your only known internet connection. Connect another adapter or turn its Data Guard off before blocking this one."
@@ -218,25 +243,28 @@ internal sealed class SwitchController : IDisposable
 
     private Snapshot Status(string? error = null)
     {
-        AdapterInfo[] adapters;
-        try { adapters = readAdapters(selection, false); }
+        Dictionary<Guid, AdapterInfo> rows;
+        try { rows = readAdapters(selection, false).ToDictionary(a => a.Id); }
         catch (Exception ex)
         {
-            adapters = [];
+            rows = [];
             error = (error is null ? "" : error + " ") + "Windows adapter status is unavailable. " + ex.Message;
         }
 
         var saved = selection ?? Selection.Empty;
-        var rows = adapters.ToDictionary(a => a.Id);
         var selected = saved.SelectedAdapters.ToDictionary(a => a.Id);
+        var releasing = saved.PendingGuardOff.Union(policy.DisabledAdapters).Except(saved.Guards.Keys).ToHashSet();
         // Keep the Off control reachable even when Windows stops reporting this adapter.
-        foreach (var id in selected.Keys.Concat(saved.Guards.Keys).Concat(saved.PendingGuardOff))
+        foreach (var id in selected.Keys.Concat(saved.Guards.Keys).Concat(releasing).Distinct())
+        {
+            string name = selected.GetValueOrDefault(id)?.Name ?? saved.GuardNames.GetValueOrDefault(id) ?? id.ToString();
             if (!rows.ContainsKey(id))
-                rows[id] = new(id, selected.GetValueOrDefault(id)?.Name ?? id.ToString(), false, false, false, false) { CanPair = false };
-        adapters = rows.Values.Select(a => a with
+                rows[id] = new(id, name, false, false, false, false) { CanPair = false };
+        }
+        var adapters = rows.Values.Select(a => a with
         {
             Guard = saved.Guards.GetValueOrDefault(a.Id),
-            GuardRecoveryPending = saved.PendingGuardOff.Contains(a.Id)
+            GuardRecoveryPending = releasing.Contains(a.Id)
         }).ToArray();
 
         var ids = saved.SelectedAdapters.Select(a => a.Id).ToArray();

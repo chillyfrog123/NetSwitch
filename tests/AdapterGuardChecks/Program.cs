@@ -42,6 +42,16 @@ using (var onlyEthernet = new SwitchController(null, new MockPolicy(),
     Ok(blocked.Error?.Contains("only known internet") == true,
         "avoid guarding the preferred internet adapter with no known fallback and no active pairing");
 }
+var dependentPolicy = new MockPolicy();
+Selection? dependentDisk = null;
+using (var dependent = new SwitchController(null, dependentPolicy, (_, _) =>
+    [new(a, "Uplink", true, true, false, true), new(b, "VPN over uplink", !dependentPolicy.Preparing, false, false, !dependentPolicy.Preparing)],
+    state => dependentDisk = state))
+{
+    var abandoned = dependent.Execute(new("guard", default, default) { Adapter = a, Guard = GuardMode.AllTraffic });
+    Ok(abandoned.Error != null && dependentDisk is { Pending: false } && dependentDisk.Guards.Count == 0 &&
+        dependentPolicy.Effective(a) == GuardMode.Off, "roll back full block if the apparent fallback disappears after disabling the uplink");
+}
 Ok(Set(c, GuardMode.AllTraffic).Error is null && disk!.Guards[c] == GuardMode.AllTraffic, "guard before pairing");
 Ok(Pair(a, d).Error is null && Toggle().Error is not null, "known disconnected fallback allowed; cannot activate");
 Ok(Pair(a, b).Error is null && disk!.Active == a, "physical/virtual pair, no USB assumption");
@@ -132,13 +142,15 @@ Ok(Select(a).ActiveAdapter == a && Activate(b).Error != null, "one selected adap
 var roundTrip = SelectionStore.Parse(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(listDisk));
 Ok(roundTrip.SelectedAdapters.Single().Name == "Wi-Fi" && roundTrip.Active == a && roundTrip.Guards[c] == GuardMode.AllTraffic,
     "new selection persists with per-adapter guard modes");
+Ok(Guard(c, GuardMode.Off).Error == null && Guard(c, GuardMode.AllTraffic).Error == null,
+    "remember the name of a guarded adapter outside the selection");
 failScan = true;
 var fallbackRows = many.Execute(new("status", default, default));
 Ok(fallbackRows.Error != null && fallbackRows.Adapters.Any(item => item.Id == a && item.Name == "Wi-Fi") &&
-    fallbackRows.Adapters.Any(item => item.Id == c && item.Guard == GuardMode.AllTraffic), "status provider failure keeps recovery rows visible");
+    fallbackRows.Adapters.Any(item => item.Id == c && item.Name == "Ethernet" && item.Guard == GuardMode.AllTraffic), "status provider failure keeps recovery rows visible");
 listPolicy.FailOnce = true;
 var release = Guard(c, GuardMode.Off);
-Ok(listDisk!.Pending && !listDisk.Guards.ContainsKey(c) && release.Adapters.Any(item => item.Id == c && item.GuardRecoveryPending),
+Ok(listDisk!.Pending && !listDisk.Guards.ContainsKey(c) && release.Adapters.Any(item => item.Id == c && item.Name == "Ethernet" && item.GuardRecoveryPending),
     "pending Off survives a failed apply and remains reachable without a status provider");
 using (var reopened = new SwitchController(SelectionStore.Parse(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(listDisk)),
     listPolicy, (_, _) => throw new IOException("still offline"), state => listDisk = state))
@@ -146,6 +158,49 @@ using (var reopened = new SwitchController(SelectionStore.Parse(System.Text.Json
     var retry = reopened.Execute(new("guard", default, default) { Adapter = c, Guard = GuardMode.Off });
     Ok(!listDisk.Pending && listDisk.PendingGuardOff.Count == 0 && retry.Adapters.All(item => !item.GuardRecoveryPending) &&
         listPolicy.Effective(c) == GuardMode.Off, "Off retries offline after restart");
+}
+
+var unpluggedPolicy = new MockPolicy();
+unpluggedPolicy.StillDisabled.Add(c);
+var unplugged = Selection.Empty with
+{
+    Guards = new() { [c] = GuardMode.AllTraffic },
+    GuardNames = new() { [c] = "Travel adapter" }
+};
+using (var offline = new SwitchController(unplugged, unpluggedPolicy,
+    (_, _) => [new(a, "Wi-Fi", true, true, true, true)], state => unplugged = state))
+{
+    var status = offline.Execute(new("guard", default, default) { Adapter = c, Guard = GuardMode.Off });
+    Ok(status.Error is null && !unplugged.Pending && unplugged.PendingGuardOff.SetEquals([c]) &&
+        status.Adapters.Any(row => row.Id == c && row.Name == "Travel adapter" && row.GuardRecoveryPending),
+        "Off requested for an unplugged owned device stays visible without blocking other operations");
+    var configured = offline.Execute(new("select", default, default) { SelectedAdapters = [a] });
+    Ok(configured.Error is null && configured.ActiveAdapter == a && unplugged.GuardNames.ContainsKey(c),
+        "user can change other settings while the missing adapter awaits restoration");
+}
+unpluggedPolicy.StillDisabled.Add(d); // Independently retained by an older native journal.
+using (var recovered = new SwitchController(SelectionStore.Parse(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(unplugged)),
+    unpluggedPolicy, (_, _) => [], state => unplugged = state))
+{
+    var status = recovered.Execute(new("status", default, default));
+    Ok(status.Adapters.Any(row => row.Id == c && row.Name == "Travel adapter" && row.GuardRecoveryPending) &&
+        status.Adapters.Any(row => row.Id == d && row.GuardRecoveryPending),
+        "persisted and journal-only Off requests remain visible after restart");
+    unpluggedPolicy.ReleaseOnApply = d;
+    var retried = recovered.Execute(new("guard", default, default) { Adapter = d, Guard = GuardMode.Off });
+    Ok(retried.Adapters.All(row => row.Id != d) && unplugged.PendingGuardOff.SetEquals([c]),
+        "explicit Off retries a legacy journal-only device");
+    unpluggedPolicy.ReleaseOnApply = c;
+    recovered.Reconcile();
+    Ok(unplugged.PendingGuardOff.Count == 0 && !unplugged.GuardNames.ContainsKey(c), "drop recovery row and name after reconnection");
+}
+
+using (var lan = new SwitchController(null, new MockPolicy(),
+    (_, verify) => verify ? throw new IOException("No default route") : [new(a, "LAN", true, false, false, false)], _ => {}))
+{
+    var list = lan.Execute(new("select", default, default) { SelectedAdapters = [a] });
+    Ok(list.Error == null && list.SelectedAdapters.SequenceEqual([a]) && list.ActiveAdapter == Guid.Empty,
+        "a LAN-only adapter can be added without forcing a default route");
 }
 
 Console.WriteLine("AdapterGuardChecks: policy, persistence, concurrent switches and recovery checks passed.");
@@ -167,11 +222,15 @@ namespace NetSwitch.Service
         private Selection? applied;
         internal bool Preparing;
         internal bool FailOnce;
+        internal HashSet<Guid> StillDisabled { get; } = [];
+        internal Guid ReleaseOnApply;
+        public IReadOnlyCollection<Guid> DisabledAdapters => StillDisabled;
         public void Apply(Selection? state, bool preparing = false, bool switching = false)
         {
             applied = state;
             Preparing = preparing;
             if (FailOnce && !preparing) { FailOnce = false; throw new IOException("partial failure"); }
+            if (!preparing) StillDisabled.Remove(ReleaseOnApply);
         }
         internal GuardMode Effective(Guid id)
         {

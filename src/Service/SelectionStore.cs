@@ -9,6 +9,7 @@ internal sealed record Selection(SavedAdapter[] SelectedAdapters, Guid Active, b
 {
     internal static Selection Empty => new([], Guid.Empty, false);
     public Dictionary<Guid, GuardMode> Guards { get; init; } = [];
+    public Dictionary<Guid, string> GuardNames { get; init; } = [];
     public HashSet<Guid> PendingGuardOff { get; init; } = [];
 }
 
@@ -40,7 +41,8 @@ internal static class SelectionStore
             (saved.Active != Guid.Empty && !saved.SelectedAdapters.Any(a => a.Id == saved.Active)) ||
             saved.Guards is null || saved.Guards.Any(item => item.Key == Guid.Empty || !Enum.IsDefined(item.Value) || item.Value == GuardMode.Off) ||
             saved.PendingGuardOff is null || saved.PendingGuardOff.Any(id => id == Guid.Empty || saved.Guards.ContainsKey(id)) ||
-            (!saved.Pending && saved.PendingGuardOff.Count != 0))
+            saved.GuardNames is null ||
+            saved.GuardNames.Any(item => item.Value is null || (!saved.Guards.ContainsKey(item.Key) && !saved.PendingGuardOff.Contains(item.Key))))
             throw InvalidConfiguration();
         return saved;
     }

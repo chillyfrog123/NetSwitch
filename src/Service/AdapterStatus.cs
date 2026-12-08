@@ -37,7 +37,7 @@ internal static class AdapterStatus
             Query(services, "SELECT InterfaceGuid,Name,InterfaceDescription,HardwareInterface FROM MSFT_NetAdapter",
                 row =>
                 {
-                    if (!Guid.TryParse((string?)Property(row, "InterfaceGuid"), out Guid id)) return;
+                    if (!Guid.TryParse((string?)Property(row, "InterfaceGuid"), out Guid id) || id == Guid.Empty) return;
                     string? name = (string?)Property(row, "Name");
                     metadata[id] = (name ?? (string?)Property(row, "InterfaceDescription") ?? id.ToString(),
                         Property(row, "HardwareInterface") is true);
@@ -63,37 +63,23 @@ internal static class AdapterStatus
             }
             // An administratively disabled adapter can disappear from IP Helper but remains in the adapter provider.
             foreach (var (id, info) in metadata)
-                if (result.All(adapter => adapter.Id != id))
-                    AddMissing(id, info.Name, true, info.Physical);
-            if (selection is not null)
-            {
-                foreach (var saved in selection.SelectedAdapters)
-                    AddMissing(saved.Id, saved.Name);
-                foreach (var id in selection.Guards.Keys)
-                    AddMissing(id, id.ToString());
-                if (verifyPreference)
-                {
-                    if (!indexById.TryGetValue(selection.Active, out var selected))
-                        throw new IOException("The selected adapter is not connected.");
-                    bool hasV4 = routes.Any(r => r.Family == 2 && r.Index == selected.V4);
-                    bool hasV6 = routes.Any(r => r.Family == 23 && r.Index == selected.V6);
-                    if (!hasV4 && !hasV6) throw new IOException("The selected adapter has no active default route.");
-                    if ((hasV4 && selected.V4 != v4) || (hasV6 && selected.V6 != v6))
-                        throw new IOException("Windows did not prefer the selected adapter for every supported IP family.");
-                }
-            }
-            return result.ToArray();
-
-            void AddMissing(Guid id, string name, bool known = false, bool physical = false)
-            {
-                if (id != Guid.Empty && result.All(item => item.Id != id))
-                    result.Add(new(id, name, false, false, false, false)
+                if (!indexById.ContainsKey(id))
+                    result.Add(new(id, info.Name, false, false, false, false)
                     {
-                        CanPair = known,
-                        IsPhysical = physical,
+                        IsPhysical = info.Physical,
                         Guard = selection?.Guards.GetValueOrDefault(id) ?? GuardMode.Off
                     });
+            if (selection is not null && verifyPreference)
+            {
+                if (!indexById.TryGetValue(selection.Active, out var selected))
+                    throw new IOException("The selected adapter is not connected.");
+                bool hasV4 = routes.Any(r => r.Family == 2 && r.Index == selected.V4);
+                bool hasV6 = routes.Any(r => r.Family == 23 && r.Index == selected.V6);
+                if (!hasV4 && !hasV6) throw new IOException("The selected adapter has no active default route.");
+                if ((hasV4 && selected.V4 != v4) || (hasV6 && selected.V6 != v6))
+                    throw new IOException("Windows did not prefer the selected adapter for every supported IP family.");
             }
+            return result.ToArray();
         }
         finally { Marshal.ReleaseComObject(services); }
     }
