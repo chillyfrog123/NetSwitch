@@ -1,5 +1,13 @@
 name: Windows build
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      upload_preview:
+        description: Upload a preview MSI for 7 days
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -16,6 +24,8 @@ jobs:
       - run: ./packaging/TestVersion.ps1
       - run: ./build.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.upload_preview) }}
         with:
           name: NetSwitch-win-x64
           path: outputs/*.msi
+          retention-days: 7
