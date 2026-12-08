@@ -35,8 +35,10 @@ Require(AdapterStatus.Best(2, routes, _ => 12) == 12 && AdapterStatus.Best(2, ro
 
 var ethernet = Guid.NewGuid();
 var phone = Guid.NewGuid();
+var moreAdapters = Enumerable.Range(1, 40)
+    .Select(index => new AdapterInfo(Guid.NewGuid(), $"Adapter {index}", true, false, false, true)).ToArray();
 using var controller = new SwitchController(null, new RecordingPolicy(),
-    (_, _) => [new(ethernet, "Wired", true, true, false, true), new(phone, "Secondary", true, false, true, true)], _ => {});
+    (_, _) => [new(ethernet, "Wired", true, true, false, true), new(phone, "Secondary", true, false, true, true), ..moreAdapters], _ => {});
 Require(controller.Execute(new("pair", ethernet, phone)).Error is null, "pair before pipe round-trip");
 
 var owner = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
@@ -65,16 +67,24 @@ async Task<NamedPipeClientStream> Connect()
 }
 using (var bad = await Connect())
 {
-    await bad.WriteAsync(BitConverter.GetBytes(1025), stop.Token);
+    await bad.WriteAsync(BitConverter.GetBytes(Protocol.MaximumRequestBytes + 1), stop.Token);
     var buffer = new byte[1];
     Require(await bad.ReadAsync(buffer, stop.Token) == 0, "oversized request disconnected");
 }
 using (var client = await Connect())
 {
     await Protocol.WriteAsync(client, new Request("status", default, default), stop.Token);
-    var response = await Protocol.ReadAsync<Snapshot>(client, 512 * 1024, stop.Token);
-    Require(response.Ethernet == ethernet && response.Phone == phone && response.Adapters.Length == 2 &&
+    var response = await Protocol.ReadAsync<Snapshot>(client, Protocol.MaximumSnapshotBytes, stop.Token);
+    Require(response.Ethernet == ethernet && response.Phone == phone && response.SelectedAdapters.SequenceEqual([ethernet, phone]) &&
         response.Adapters[0].UsingV4 && response.Adapters[1].UsingV6 && response.Error == null, "pipe status round-trip");
+}
+using (var client = await Connect())
+{
+    Guid[] ids = [ethernet, phone, ..moreAdapters.Select(adapter => adapter.Id)];
+    await Protocol.WriteAsync(client, new Request("select", default, default) { SelectedAdapters = ids }, stop.Token);
+    var response = await Protocol.ReadAsync<Snapshot>(client, Protocol.MaximumSnapshotBytes, stop.Token);
+    Require(response.Error is null && response.SelectedAdapters.SequenceEqual(ids) && response.ActiveAdapter == ethernet,
+        "selection larger than the old pipe buffer round-trips with its active adapter and order");
 }
 stop.Cancel();
 try { await listening; }

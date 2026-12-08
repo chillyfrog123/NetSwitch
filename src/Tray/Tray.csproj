@@ -10,6 +10,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="ManualTrayChecks" />
     <ProjectReference Include="../Shared/Shared.csproj" />
     <Using Include="System" />
     <Using Include="System.Linq" />

@@ -67,8 +67,8 @@ internal static class AdapterStatus
                     AddMissing(id, info.Name, true, info.Physical);
             if (selection is not null)
             {
-                AddMissing(selection.Ethernet, selection.EthernetName);
-                AddMissing(selection.Phone, selection.PhoneName);
+                foreach (var saved in selection.SelectedAdapters)
+                    AddMissing(saved.Id, saved.Name);
                 foreach (var id in selection.Guards.Keys)
                     AddMissing(id, id.ToString());
                 if (verifyPreference)
@@ -121,7 +121,7 @@ internal static class AdapterStatus
 
     // SWbemObject's direct dynamic property dispatch can return E_FAIL on valid rows.
     // Read the named property via the documented SWbemPropertySet instead.
-    private static object? Property(object row, string name)
+    internal static object? Property(object row, string name)
     {
         object properties = ((dynamic)row).Properties_;
         try

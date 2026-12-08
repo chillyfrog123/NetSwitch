@@ -127,7 +127,7 @@ internal static class PipeHost
             try
             {
                 deadline.CancelAfter(TimeSpan.FromSeconds(5));
-                var request = await Protocol.ReadAsync<Request>(pipe, 1024, deadline.Token);
+                var request = await Protocol.ReadAsync<Request>(pipe, Protocol.MaximumRequestBytes, deadline.Token);
                 deadline.CancelAfter(Timeout.Infinite);
                 var result = controller.Execute(request);
                 deadline.CancelAfter(TimeSpan.FromSeconds(5));

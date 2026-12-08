@@ -51,7 +51,7 @@
       <Component Id="ServiceProgram" Guid="*">
         <File Id="ServiceExe" Source="$(Payload)\Service\NetSwitch.Service.exe" KeyPath="yes" />
         <ServiceInstall Id="RegisterManual" Name="NetSwitch.Manual" DisplayName="NetSwitch"
-                        Description="Applies the selected Ethernet or USB connection."
+                        Description="Applies network preferences and Data Guard settings for your adapters."
                         Type="ownProcess" Account="LocalSystem" Start="auto" ErrorControl="normal" />
         <ServiceControl Id="ControlManual" Name="NetSwitch.Manual" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
       </Component>

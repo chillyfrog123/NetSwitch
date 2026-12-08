@@ -12,6 +12,7 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet run --project tests/ManualReleaseChecks -c Release
       - run: dotnet run --project tests/AdapterGuardChecks -c Release
+      - run: dotnet run --project tests/ManualTrayChecks -c Release
       - run: dotnet run --project tests/ManualServiceChecks -c Release
       - run: ./packaging/TestVersion.ps1
       - run: ./build.ps1

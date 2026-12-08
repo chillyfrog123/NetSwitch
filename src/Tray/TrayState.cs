@@ -2,8 +2,8 @@ using NetSwitch.Shared;
 
 namespace NetSwitch.Tray;
 
-internal sealed record AdapterCard(string Role, string Name, string State, string Badge);
-internal enum AdapterFilter { Physical, Virtual, All }
+internal sealed record AdapterCard(Guid Id, string Name, string State, string Badge, bool CanActivate);
+internal enum AdapterFilter { All, Physical, Virtual }
 
 internal static class TrayState
 {
@@ -17,44 +17,52 @@ internal static class TrayState
         return $"Using {(v4 ?? v6)!.Name}";
     }
 
-    internal static AdapterInfo[] Filter(Snapshot? state, AdapterFilter filter) =>
-        (state?.Adapters ?? []).Where(a => (a.CanPair || a.Guard != GuardMode.Off) &&
-            (filter == AdapterFilter.All || a.IsPhysical == (filter == AdapterFilter.Physical)))
-        .OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(a => a.Id).ToArray();
+    internal static AdapterInfo[] Candidates(Snapshot? state, AdapterFilter filter)
+    {
+        if (state is null) return [];
+        var selected = state.SelectedAdapters.ToHashSet();
+        return Sorted(state.Adapters.Where(a => a.CanPair && !selected.Contains(a.Id) && Matches(a, filter)));
+    }
 
-    internal static Guid Selected(Snapshot? state) =>
-        state is null ? Guid.Empty : state.UsePhone ? state.Phone : state.Ethernet;
+    internal static AdapterInfo[] GuardAdapters(Snapshot? state, AdapterFilter filter) =>
+        state is null ? [] : Sorted(state.Adapters.Where(a => a.Guard != GuardMode.Off || a.GuardRecoveryPending ||
+            (a.CanPair && Matches(a, filter))));
+
+    private static AdapterInfo[] Sorted(IEnumerable<AdapterInfo> adapters) =>
+        adapters.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(a => a.Id).ToArray();
+
+    private static bool Matches(AdapterInfo adapter, AdapterFilter filter) =>
+        filter == AdapterFilter.All || adapter.IsPhysical == (filter == AdapterFilter.Physical);
 
     internal static bool CanToggle(Snapshot? state)
     {
-        var id = state is null ? Guid.Empty : state.UsePhone ? state.Ethernet : state.Phone;
-        return id != Guid.Empty && Available(state, id);
+        if (state is null) return false;
+        var selected = state.SelectedAdapters.ToHashSet();
+        return state.Adapters.Any(a => selected.Contains(a.Id) && CanActivate(a, state.ActiveAdapter));
     }
 
-    internal static bool CanPair(Snapshot? state, Guid primary, Guid alternate) =>
-        primary != alternate && Available(state, primary) &&
-        state?.Adapters.Any(a => a.Id == alternate && a.CanPair) == true;
+    private static bool CanActivate(AdapterInfo? adapter, Guid active) =>
+        adapter is { CanPair: true, Connected: true, GuardRecoveryPending: false } &&
+        adapter.Id != active && adapter.Guard != GuardMode.AllTraffic;
 
-    private static bool Available(Snapshot? state, Guid id) =>
-        state?.Adapters.Any(a => a.Id == id && a.CanPair && a.Connected && a.Guard != GuardMode.AllTraffic) == true;
-
-    internal static AdapterCard[] Cards(Snapshot? state) => [Card(state, false), Card(state, true)];
-
-    private static AdapterCard Card(Snapshot? state, bool alternate)
+    internal static AdapterCard[] Cards(Snapshot? state)
     {
-        var role = alternate ? "Adapter 2" : "Adapter 1";
-        var id = alternate ? state?.Phone : state?.Ethernet;
-        var adapter = state?.Adapters.FirstOrDefault(a => a.Id == id);
-        var selected = id.HasValue && id.Value != Guid.Empty && Selected(state) == id;
-        string status;
-        if (state is null || (state.Error != null && state.Adapters.Length == 0)) status = "Status unavailable";
-        else if (id == Guid.Empty) status = "Choose an adapter in settings";
-        else if (adapter?.Guard == GuardMode.AllTraffic) status = "All traffic blocked";
-        else if (adapter?.Connected != true) status = "Disconnected";
-        else if (adapter.Guard == GuardMode.InternetOnly && !selected) status = "Internet blocked · LAN allowed";
-        else status = adapter.HasInternet ? "Connected · Internet" : "Connected · No internet";
-        if (selected) status += " · Selected";
-        var badge = adapter is { UsingV4: true } or { UsingV6: true } ? "IN USE" : "";
-        return new(role, adapter?.Name ?? (id == Guid.Empty ? "Not selected" : "Unavailable"), status, badge);
+        if (state is null) return [];
+        var adapters = state.Adapters.ToDictionary(a => a.Id);
+        return state.SelectedAdapters.Select(id =>
+        {
+            var adapter = adapters.GetValueOrDefault(id);
+            bool active = state.ActiveAdapter == id;
+            string status;
+            if (adapter?.GuardRecoveryPending == true) status = "Restoring adapter";
+            else if (adapter?.Guard == GuardMode.AllTraffic) status = "All traffic blocked";
+            else if (adapter is null || !adapter.CanPair) status = "Unavailable";
+            else if (!adapter.Connected) status = "Disconnected";
+            else if (adapter.Guard == GuardMode.InternetOnly && !active) status = "Internet blocked · LAN allowed";
+            else status = adapter.HasInternet ? "Connected · Internet" : "Connected · No internet";
+            if (active) status += " · Active";
+            var badge = adapter is { UsingV4: true } or { UsingV6: true } ? "IN USE" : "";
+            return new AdapterCard(id, adapter?.Name ?? id.ToString(), status, badge, CanActivate(adapter, state.ActiveAdapter));
+        }).ToArray();
     }
 }

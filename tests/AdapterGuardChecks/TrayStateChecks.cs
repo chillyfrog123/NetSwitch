@@ -5,38 +5,49 @@ internal static class TrayStateChecks
 {
     internal static void Run()
     {
-        const string physicalName = "Intel Ethernet Controller I225-V #123";
-        const string virtualName = "Hyper-V Virtual Ethernet Adapter Extended Name";
-        var physical = new AdapterInfo(Guid.NewGuid(), physicalName, true, true, true, true) { IsPhysical = true };
-        var virtualNic = new AdapterInfo(Guid.NewGuid(), virtualName, false, false, false, false) { Guard = GuardMode.AllTraffic };
-        var unlisted = new AdapterInfo(Guid.NewGuid(), "Unlisted", false, false, false, false) { CanPair = false };
-        var guardedUnavailable = unlisted with { Id = Guid.NewGuid(), Name = "Unavailable", Guard = GuardMode.InternetOnly };
-        var state = new Snapshot(physical.Id, virtualNic.Id, false, [physical, virtualNic, unlisted, guardedUnavailable], null);
+        var wifi = new AdapterInfo(Guid.NewGuid(), "Wi-Fi", true, true, true, true) { IsPhysical = true };
+        var wired = new AdapterInfo(Guid.NewGuid(), "Intel Ethernet I225-V #123", true, false, false, true) { IsPhysical = true };
+        var tunnel = new AdapterInfo(Guid.NewGuid(), "Hyper-V Virtual Ethernet Adapter Extended Name", false, false, false, false)
+            { Guard = GuardMode.AllTraffic };
+        var absent = tunnel with { Id = Guid.NewGuid(), Name = "Disconnected VPN", CanPair = false, Guard = GuardMode.InternetOnly };
+        var restoring = absent with { Id = Guid.NewGuid(), Name = "USB", Guard = GuardMode.Off, GuardRecoveryPending = true };
+        var unsupported = absent with { Id = Guid.NewGuid(), Name = "Unavailable", Guard = GuardMode.Off };
+        var state = new Snapshot(default, default, false, [wifi, wired, tunnel, absent, restoring, unsupported], null)
+            { SelectedAdapters = [wifi.Id, tunnel.Id, wired.Id, absent.Id], ActiveAdapter = wifi.Id };
 
-        Check(TrayState.Filter(state, default).SequenceEqual([physical]), "Physical filter is the default.");
-        Check(TrayState.Filter(state, AdapterFilter.Virtual).SequenceEqual([virtualNic, guardedUnavailable]),
-            "Virtual filter keeps disconnected guarded adapters editable.");
-        Check(TrayState.Filter(state, AdapterFilter.All).Length == 3, "All filter excludes unsupported unguarded entries.");
-        Check(TrayState.Cards(state)[1].Name == virtualName && TrayState.Cards(state)[1].State.Contains("All traffic blocked"),
-            "Full name and confirmed full guard are shown even when adapter is disconnected.");
-        Check(TrayState.CanPair(state, physical.Id, virtualNic.Id) && !TrayState.CanPair(state, virtualNic.Id, physical.Id),
-            "An unavailable adapter is valid as a fallback, not as the primary.");
-        Check(!TrayState.CanPair(state, physical.Id, physical.Id), "The same adapter cannot fill both slots.");
-        Check(!TrayState.CanToggle(state), "Quick switch cannot activate a fully blocked adapter.");
+        var cards = TrayState.Cards(state);
+        Check(cards.Select(card => card.Id).SequenceEqual(state.SelectedAdapters), "Cards preserve the saved order for all selected adapters.");
+        Check(cards[1].Name == tunnel.Name && cards[1].State.Contains("All traffic blocked") && !cards[1].CanActivate,
+            "A disabled virtual adapter keeps its full name and guard state.");
+        Check(cards[2].CanActivate && !cards[0].CanActivate && !cards[3].CanActivate && TrayState.CanToggle(state),
+            "Quick switch can skip a blocked adapter and activate the third adapter.");
+        Check(TrayState.GuardAdapters(state, AdapterFilter.Physical).ToHashSet().SetEquals([wifi, wired, tunnel, absent, restoring]),
+            "Guarded and restoring adapters remain editable even outside the physical filter.");
+        Check(TrayState.GuardAdapters(state, AdapterFilter.Virtual).ToHashSet().SetEquals([tunnel, absent, restoring]),
+            "Unsupported unguarded adapters do not appear in the guard editor.");
 
-        var availableVirtual = virtualNic with { Connected = true, Guard = GuardMode.InternetOnly };
-        var switchable = state with { Adapters = [physical, availableVirtual] };
-        Check(TrayState.CanToggle(switchable), "A standby internet-only guard does not prevent quick switch.");
-        Check(TrayState.Cards(switchable)[1].State == "Internet blocked · LAN allowed",
-            "A confirmed internet-only guard is distinguishable from a full block.");
-        Check(!TrayState.Cards(switchable with { UsePhone = true })[1].State.Contains("Internet blocked"),
-            "Internet-only guard is shown as paused on the selected adapter.");
+        var empty = state with { SelectedAdapters = [], ActiveAdapter = Guid.Empty };
+        Check(TrayState.Cards(empty).Length == 0 && !TrayState.CanToggle(empty), "An empty selection has no quick switch target.");
+        Check(TrayState.Candidates(empty, default).ToHashSet().SetEquals([wifi, wired, tunnel]),
+            "The default Add menu offers every supported adapter type.");
+        var one = state with { SelectedAdapters = [wifi.Id] };
+        Check(TrayState.Candidates(one, AdapterFilter.Physical).SequenceEqual([wired]) &&
+            TrayState.Candidates(one, AdapterFilter.Virtual).SequenceEqual([tunnel]), "Add offers only unselected adapters of the chosen type.");
+        Check(TrayState.Cards(one).Length == 1 && !TrayState.CanToggle(one), "A single active adapter has no alternate target.");
+        Check(TrayState.CanToggle(one with { ActiveAdapter = Guid.Empty }), "A selected adapter that reconnected can be activated.");
 
-        var blockedActive = state with { Adapters = [physical with { Guard = GuardMode.AllTraffic, Connected = false }, availableVirtual] };
-        Check(TrayState.Selected(blockedActive) == physical.Id && TrayState.CanToggle(blockedActive),
-            "A fully blocked adapter stays selected but the user can switch away.");
-        Check(TrayState.Filter(null, AdapterFilter.All).Length == 0 && !TrayState.CanToggle(null),
-            "Service unavailability cannot present stale switches.");
+        var standby = tunnel with { Connected = true, Guard = GuardMode.InternetOnly };
+        var standalone = state with { Adapters = [wifi, standby], SelectedAdapters = [wifi.Id, standby.Id] };
+        Check(TrayState.Cards(standalone)[1] is { State: "Internet blocked · LAN allowed", CanActivate: true },
+            "A connected internet-only standby adapter can be activated.");
+        Check(!TrayState.Cards(standalone with { ActiveAdapter = standby.Id })[1].State.Contains("Internet blocked"),
+            "The active adapter's internet-only guard is paused.");
+        Check(!TrayState.CanToggle(standalone with { Adapters = [wifi, tunnel] }),
+            "The quick switch cannot activate a fully blocked adapter.");
+        var blockedActive = standalone with { Adapters = [wifi with { Connected = false, Guard = GuardMode.AllTraffic }, standby] };
+        Check(TrayState.CanToggle(blockedActive), "The quick switch can leave a fully blocked active adapter.");
+        Check(TrayState.Cards(null).Length == 0 && TrayState.GuardAdapters(null, default).Length == 0 && !TrayState.CanToggle(null),
+            "A missing service snapshot cannot present stale switches.");
     }
 
     private static void Check(bool condition, string message)

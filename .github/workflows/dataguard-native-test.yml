@@ -1,7 +1,8 @@
 name: Isolated NetSwitch Data Guard
 on:
   push:
-    branches: [test/dataguard-windows-20261206]
+    branches: [test/dataguard-windows-20261206, fix/dataguard-selected-adapters]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -15,8 +16,4 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.x'
-      - run: dotnet run --project tests/ManualServiceChecks -c Release -- --native-guard-ci
-      - if: always()
-        run: dotnet run --project tests/AdapterGuardChecks -c Release
-      - if: always()
-        run: dotnet run --project tests/ManualServiceChecks -c Release
+      - run: ./tests/ManualServiceChecks/NativeGuardFixture.ps1

@@ -11,6 +11,7 @@ internal interface INetworkOperations : IDisposable
     InterfaceSettings? Read(Guid adapter, ushort family);
     void Write(Guid adapter, ushort family, InterfaceSettings target);
     void SetBlocks(Dictionary<Guid, ulong> targets, IEnumerable<Guid> tracked);
+    void ClearAdapterBlocks(Guid adapter);
     void AllowLocal(Dictionary<Guid, ulong> adapters);
     void RemoveFilters(IEnumerable<Guid> tracked);
 }
@@ -26,6 +27,7 @@ internal sealed class WindowsNetworkOperations : INetworkOperations
     public InterfaceSettings? Read(Guid adapter, ushort family) => NetworkInterfaces.Read(adapter, family);
     public void Write(Guid adapter, ushort family, InterfaceSettings target) => NetworkInterfaces.Write(adapter, family, target);
     public void SetBlocks(Dictionary<Guid, ulong> targets, IEnumerable<Guid> tracked) => guard.SetBlocks(targets, tracked);
+    public void ClearAdapterBlocks(Guid adapter) => guard.SetBlocks([], [adapter], retireLegacy: false);
     public void AllowLocal(Dictionary<Guid, ulong> adapters) => guard.AllowLocal(adapters);
     public void RemoveFilters(IEnumerable<Guid> tracked) => guard.Remove(tracked);
     public void Dispose() => guard.Dispose();
@@ -57,6 +59,20 @@ internal sealed class NetworkPolicy(string journalFile, INetworkOperations netwo
         var full = guards.Where(kv => kv.Value == GuardMode.AllTraffic).Select(kv => kv.Key).ToHashSet();
         var internet = guards.Where(kv => kv.Value == GuardMode.InternetOnly && kv.Key != active)
             .Select(kv => kv.Key).ToHashSet();
+        var controlled = internet.ToHashSet();
+        if (selection is not null && active != Guid.Empty)
+            controlled.UnionWith(selection.SelectedAdapters.Select(adapter => adapter.Id));
+
+        // Off must work even when another adapter cannot be resolved or enforced.
+        // Include journal-only IDs for interrupted changes and upgrades from older versions.
+        if (!preparing)
+        {
+            var releasing = journal.DisabledAdapters.Union(journal.FilterAdapters)
+                .Union(journal.InternetBlocks).Union(journal.FullBlocks)
+                .Union(selection?.PendingGuardOff ?? []).Except(guards.Keys).ToArray();
+            ReleaseGuards(journal, releasing, controlled, active);
+        }
+
         // Tracked IDs are cleanup candidates, not a reason to recreate a block.
         // Only a switch in preparation preserves the old committed protection.
         var stage = internet.Union(full).ToHashSet();
@@ -88,15 +104,8 @@ internal sealed class NetworkPolicy(string journalFile, INetworkOperations netwo
         foreach (var adapter in full)
             EnforceDisabled(journal, adapter);
         if (!preparing)
-            foreach (var adapter in journal.DisabledAdapters.Except(full).ToArray())
+            foreach (var adapter in journal.DisabledAdapters.Where(id => guards.GetValueOrDefault(id) == GuardMode.InternetOnly).ToArray())
                 RestoreDisabled(journal, adapter);
-
-        var controlled = internet.ToHashSet();
-        if (selection is { Ethernet: var first, Phone: var second } && first != Guid.Empty && second != Guid.Empty)
-        {
-            controlled.Add(first);
-            controlled.Add(second);
-        }
 
         foreach (var entry in journal.Entries.ToArray())
             if (!controlled.Contains(entry.Adapter))
@@ -123,6 +132,37 @@ internal sealed class NetworkPolicy(string journalFile, INetworkOperations netwo
             journal.PhoneLuids.Clear();
             Save(journal);
         }
+    }
+
+    private void ReleaseGuards(Journal journal, Guid[] adapters, HashSet<Guid> controlled, Guid active)
+    {
+        List<string> failures = [];
+        foreach (var adapter in adapters)
+        {
+            try
+            {
+                // Remove only this adapter's keyed rules. Other adapters keep their guards.
+                network.ClearAdapterBlocks(adapter);
+                if (journal.DisabledAdapters.Contains(adapter))
+                    RestoreDisabled(journal, adapter);
+
+                // Internet-only also suppressed default routes. Restore those before
+                // touching another adapter that could fail its own reconciliation.
+                foreach (var entry in journal.Entries.Where(e => e.Adapter == adapter).ToArray())
+                {
+                    if (controlled.Contains(adapter))
+                        ApplyInterface(journal, adapter, entry.Family, selected: adapter == active, blockDefault: false);
+                    else
+                        RestoreEntry(journal, entry);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+                System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
+            {
+                failures.Add($"{adapter}: {ex.Message}");
+            }
+        }
+        if (failures.Count > 0) throw new IOException("Could not finish turning Data Guard off. " + string.Join(" ", failures));
     }
 
     private Dictionary<Guid, ulong> Resolve(IEnumerable<Guid> adapters)

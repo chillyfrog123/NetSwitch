@@ -3,16 +3,22 @@ using NetSwitch.Shared;
 
 namespace NetSwitch.Service;
 
-internal sealed record Selection(Guid Ethernet, string EthernetName, Guid Phone, string PhoneName, bool UsePhone, bool Pending)
+internal sealed record SavedAdapter(Guid Id, string Name);
+
+internal sealed record Selection(SavedAdapter[] SelectedAdapters, Guid Active, bool Pending)
 {
-    internal static Selection Empty => new(Guid.Empty, "", Guid.Empty, "", false, false);
+    internal static Selection Empty => new([], Guid.Empty, false);
     public Dictionary<Guid, GuardMode> Guards { get; init; } = [];
-    [System.Text.Json.Serialization.JsonIgnore]
-    public Guid Active => UsePhone ? Phone : Ethernet;
+    public HashSet<Guid> PendingGuardOff { get; init; } = [];
 }
 
 internal static class SelectionStore
 {
+    private sealed record LegacySelection(Guid Ethernet, string EthernetName, Guid Phone, string PhoneName, bool UsePhone, bool Pending)
+    {
+        public Dictionary<Guid, GuardMode> Guards { get; init; } = [];
+    }
+
     private static string FileName => System.IO.Path.Combine(StateDirectory.Path, "selection.json");
 
     internal static Selection? Load()
@@ -24,22 +30,41 @@ internal static class SelectionStore
     internal static Selection Parse(byte[] bytes)
     {
         using var document = JsonDocument.Parse(bytes);
-        var saved = document.RootElement.Deserialize<Selection>();
-        if (saved is null || saved.Guards is null ||
-            saved.Guards.Any(item => item.Key == Guid.Empty || !Enum.IsDefined(item.Value) || item.Value == GuardMode.Off) ||
-            ((saved.Ethernet == Guid.Empty) != (saved.Phone == Guid.Empty)) ||
-            (saved.Ethernet != Guid.Empty && saved.Phone == saved.Ethernet) ||
-            (saved.Ethernet == Guid.Empty && saved.UsePhone))
-            throw new InvalidDataException("NetSwitch could not verify the saved adapter configuration.");
-
-        // Legacy versions implicitly guarded the second slot and their recovery marker always fell back to the first.
-        if (!document.RootElement.TryGetProperty(nameof(Selection.Guards), out _) && saved.Phone != Guid.Empty)
-        {
-            saved.Guards[saved.Phone] = GuardMode.InternetOnly;
-            if (saved.Pending) saved = saved with { UsePhone = false };
-        }
+        var root = document.RootElement;
+        var saved = root.TryGetProperty(nameof(Selection.SelectedAdapters), out _)
+            ? root.Deserialize<Selection>()
+            : Migrate(root);
+        if (saved is null || saved.SelectedAdapters is null ||
+            saved.SelectedAdapters.Any(a => a is null || a.Id == Guid.Empty || a.Name is null) ||
+            saved.SelectedAdapters.Select(a => a.Id).Distinct().Count() != saved.SelectedAdapters.Length ||
+            (saved.Active != Guid.Empty && !saved.SelectedAdapters.Any(a => a.Id == saved.Active)) ||
+            saved.Guards is null || saved.Guards.Any(item => item.Key == Guid.Empty || !Enum.IsDefined(item.Value) || item.Value == GuardMode.Off) ||
+            saved.PendingGuardOff is null || saved.PendingGuardOff.Any(id => id == Guid.Empty || saved.Guards.ContainsKey(id)) ||
+            (!saved.Pending && saved.PendingGuardOff.Count != 0))
+            throw InvalidConfiguration();
         return saved;
     }
+
+    private static Selection Migrate(JsonElement root)
+    {
+        var old = root.Deserialize<LegacySelection>();
+        if (old is null || !root.TryGetProperty(nameof(old.Ethernet), out _) || !root.TryGetProperty(nameof(old.Phone), out _) ||
+            (old.Ethernet == Guid.Empty) != (old.Phone == Guid.Empty) ||
+            (old.Ethernet == Guid.Empty ? old.UsePhone : old.Phone == old.Ethernet) || old.Guards is null)
+            throw InvalidConfiguration();
+
+        SavedAdapter[] selected = old.Ethernet == Guid.Empty ? [] : [new(old.Ethernet, old.EthernetName), new(old.Phone, old.PhoneName)];
+        var active = old.UsePhone ? old.Phone : old.Ethernet;
+        // Versions before per-adapter guard modes always protected the second slot.
+        if (!root.TryGetProperty(nameof(old.Guards), out _) && old.Phone != Guid.Empty)
+        {
+            old.Guards[old.Phone] = GuardMode.InternetOnly;
+            if (old.Pending) active = old.Ethernet;
+        }
+        return new(selected, active, old.Pending) { Guards = old.Guards };
+    }
+
+    private static InvalidDataException InvalidConfiguration() => new("NetSwitch could not verify the saved adapter configuration.");
 
     internal static void Save(Selection selection)
     {

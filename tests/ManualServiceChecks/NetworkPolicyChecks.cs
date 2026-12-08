@@ -19,7 +19,7 @@ internal static class NetworkPolicyChecks
         var d = Guid.NewGuid();
         var network = new FakeNetwork(a, b, c, d);
         network.Enabled[d] = false; // Disabled by Windows/the user, not NetSwitch.
-        var before = new Selection(a, "A", b, "B", false, false) { Guards = new()
+        var before = new Selection([new(a, "A"), new(b, "B"), new(c, "C")], a, false) { Guards = new()
         {
             [a] = GuardMode.InternetOnly, [b] = GuardMode.InternetOnly,
             [c] = GuardMode.AllTraffic, [d] = GuardMode.AllTraffic
@@ -32,7 +32,7 @@ internal static class NetworkPolicyChecks
             Assert(!network.Enabled[c] && !network.Enabled[d] && network.AdminOperations.SequenceEqual([(c, false)]),
                 "Full blocking must disable only adapters that were originally enabled.");
 
-            var switched = before with { UsePhone = true };
+            var switched = before with { Active = b };
             policy.Apply(switched, preparing: true, switching: true);
             Assert(network.Blocked.SetEquals([a, b, c, d]) && network.Lan.SetEquals([a, b]),
                 "Both internet guards must stay on during route verification, while retaining LAN.");
@@ -61,7 +61,7 @@ internal static class NetworkPolicyChecks
             Assert(network.Blocked.Contains(b) && network.Lan.Contains(b),
                 "Editing a guard must leave the previous internet block and LAN permissions in force until commit.");
 
-            var changed = before with { UsePhone = true, Guards = new(before.Guards) };
+            var changed = before with { Active = b, Guards = new(before.Guards) };
             changed.Guards.Remove(c);
             recovered.Apply(changed, preparing: true, switching: true);
             Assert(!network.Enabled[c] && network.Blocked.Contains(c) && network.Lan.SetEquals([a, b]),
@@ -163,6 +163,7 @@ internal static class NetworkPolicyChecks
             Blocked = targets.Keys.ToHashSet();
         }
 
+        public void ClearAdapterBlocks(Guid adapter) => Blocked.Remove(adapter);
         public void AllowLocal(Dictionary<Guid, ulong> adapters) => Lan = adapters.Keys.ToHashSet();
         public void RemoveFilters(IEnumerable<Guid> tracked) { Blocked.Clear(); Lan.Clear(); }
         public void Dispose() => Lan.Clear(); // Only dynamic filters disappear on shutdown.

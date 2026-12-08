@@ -141,53 +141,63 @@
         </Button>
       </Grid>
       <Border Height="1" Background="{DynamicResource Rule}" Margin="0,12,0,12"/>
-      <StackPanel x:Name="QuickPanel">
-        <ItemsControl x:Name="Cards">
-          <ItemsControl.ItemTemplate><DataTemplate>
-            <Border BorderBrush="{DynamicResource Rule}" BorderThickness="1" CornerRadius="9" Padding="12,9" Margin="0,0,0,7">
-              <Grid>
-                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <StackPanel>
-                  <TextBlock Text="{Binding Role}" FontSize="11" Foreground="{DynamicResource Subtle}"/>
-                  <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                  <TextBlock Text="{Binding State}" FontSize="12" Foreground="{DynamicResource Subtle}" Margin="0,3,0,0" TextWrapping="Wrap"/>
-                </StackPanel>
-                <TextBlock Grid.Column="1" Text="{Binding Badge}" Foreground="{DynamicResource Accent}" FontWeight="Bold"
-                           FontSize="10" VerticalAlignment="Center" Margin="6,0,0,0"/>
-              </Grid>
-            </Border>
-          </DataTemplate></ItemsControl.ItemTemplate>
-        </ItemsControl>
-        <Button x:Name="SwitchButton" Content="_Switch adapter" Click="SwitchClick" Margin="0,2,0,2"/>
-      </StackPanel>
-      <StackPanel x:Name="PairPanel" Visibility="Collapsed">
-        <DockPanel Margin="0,0,0,7">
-          <ComboBox x:Name="FilterChoice" Style="{StaticResource AdapterDropdown}" DockPanel.Dock="Right" MinWidth="118" SelectedIndex="0"
-                    AutomationProperties.Name="Adapter type filter" SelectionChanged="FilterChanged">
-            <ComboBoxItem Content="Physical"/><ComboBoxItem Content="Virtual"/><ComboBoxItem Content="All adapters"/>
-          </ComboBox>
-          <TextBlock Text="Show adapters" FontWeight="SemiBold" VerticalAlignment="Center"/>
-        </DockPanel>
-        <Label Target="{Binding ElementName=WiredChoice}" Content="Adapter _1" Padding="0,3"/>
-        <ComboBox x:Name="WiredChoice" Style="{StaticResource AdapterDropdown}" MinHeight="28" ItemTemplate="{StaticResource FullAdapterName}"
-                  SelectedValuePath="Id" SelectionChanged="AdapterChoiceChanged"/>
-        <Label Target="{Binding ElementName=PhoneChoice}" Content="Adapter _2" Padding="0,6,0,3"/>
-        <ComboBox x:Name="PhoneChoice" Style="{StaticResource AdapterDropdown}" MinHeight="28" ItemTemplate="{StaticResource FullAdapterName}"
-                  SelectedValuePath="Id" SelectionChanged="AdapterChoiceChanged"/>
-        <DockPanel Margin="0,8,0,3">
-          <Button x:Name="SavePair" Content="_Save pair" DockPanel.Dock="Right" Click="SaveClick"/>
-          <TextBlock x:Name="FilterNotice" TextWrapping="Wrap" Foreground="{DynamicResource Subtle}"
-                     Margin="0,0,8,0" FontSize="11" VerticalAlignment="Center"/>
-        </DockPanel>
-        <Border Height="1" Background="{DynamicResource Rule}" Margin="0,10,0,8"/>
-        <TextBlock Text="Data Guard" FontWeight="SemiBold" FontSize="14"/>
-        <TextBlock Text="Internet only keeps LAN access. All traffic also blocks LAN and must be turned off here."
-                   Foreground="{DynamicResource Subtle}" TextWrapping="Wrap" FontSize="11" Margin="0,3,0,7"/>
-        <TextBlock x:Name="EmptyGuardList" Text="No matching adapters." Foreground="{DynamicResource Subtle}" Visibility="Collapsed"/>
-        <ScrollViewer x:Name="GuardScroll" MaxHeight="270" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <StackPanel x:Name="GuardRows"/>
-        </ScrollViewer>
-      </StackPanel>
+      <ScrollViewer x:Name="ContentScroll" MaxHeight="450" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <Grid>
+          <StackPanel x:Name="QuickPanel">
+            <TextBlock x:Name="EmptyCards" Text="Add an adapter in settings to start switching." TextWrapping="Wrap" Foreground="{DynamicResource Subtle}"/>
+            <ItemsControl x:Name="Cards">
+              <ItemsControl.ItemTemplate><DataTemplate>
+                <Border BorderBrush="{DynamicResource Rule}" BorderThickness="1" CornerRadius="9" Padding="12,9" Margin="0,0,0,7">
+                  <DockPanel>
+                    <Button DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0" Content="Use"
+                            IsEnabled="{Binding CanActivate}" Click="ActivateClick" AutomationProperties.Name="{Binding Name, StringFormat='Use {0}'}"/>
+                    <StackPanel>
+                      <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding State}" FontSize="12" Foreground="{DynamicResource Subtle}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding Badge}" Foreground="{DynamicResource Accent}" FontWeight="Bold" FontSize="10">
+                        <TextBlock.Style><Style TargetType="TextBlock">
+                          <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+                        </Style></TextBlock.Style>
+                      </TextBlock>
+                    </StackPanel>
+                  </DockPanel>
+                </Border>
+              </DataTemplate></ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button x:Name="SwitchButton" Content="_Next adapter" Click="SwitchClick" Margin="0,2,0,2"/>
+          </StackPanel>
+          <StackPanel x:Name="ConfigurationPanel" Visibility="Collapsed">
+            <TextBlock Text="Selected adapters" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,6"/>
+            <ItemsControl x:Name="SelectedList">
+              <ItemsControl.ItemTemplate><DataTemplate>
+                <DockPanel Margin="0,0,0,4">
+                  <Button DockPanel.Dock="Right" Content="Remove" Margin="8,0,0,0" Click="RemoveClick"
+                          AutomationProperties.Name="{Binding Name, StringFormat='Remove {0}'}"/>
+                  <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                </DockPanel>
+              </DataTemplate></ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <DockPanel Margin="0,5,0,6">
+              <Button x:Name="AddButton" Content="_Add" DockPanel.Dock="Right" Click="AddClick" Margin="8,0,0,0" AutomationProperties.Name="Add adapter"/>
+              <ComboBox x:Name="AdapterChoice" Style="{StaticResource AdapterDropdown}" ItemTemplate="{StaticResource FullAdapterName}"
+                        SelectedValuePath="Id" AutomationProperties.Name="Adapter to add" SelectionChanged="AdapterChoiceChanged"/>
+            </DockPanel>
+            <DockPanel>
+              <ComboBox x:Name="FilterChoice" Style="{StaticResource AdapterDropdown}" DockPanel.Dock="Right" MinWidth="118" SelectedIndex="0"
+                        AutomationProperties.Name="Adapter type filter" SelectionChanged="FilterChanged">
+                <ComboBoxItem Content="All adapters"/><ComboBoxItem Content="Physical"/><ComboBoxItem Content="Virtual"/>
+              </ComboBox>
+              <TextBlock Text="Show adapters" Foreground="{DynamicResource Subtle}" VerticalAlignment="Center"/>
+            </DockPanel>
+            <Border Height="1" Background="{DynamicResource Rule}" Margin="0,10,0,8"/>
+            <TextBlock Text="Data Guard" FontWeight="SemiBold" FontSize="14"/>
+            <TextBlock Text="Internet only allows local network traffic. All traffic disables the adapter. Choose Off to restore it."
+                       Foreground="{DynamicResource Subtle}" TextWrapping="Wrap" FontSize="11" Margin="0,3,0,7"/>
+            <TextBlock x:Name="EmptyGuardList" Text="No matching adapters." Foreground="{DynamicResource Subtle}" Visibility="Collapsed"/>
+            <StackPanel x:Name="GuardRows"/>
+          </StackPanel>
+        </Grid>
+      </ScrollViewer>
       <TextBlock x:Name="Notice" TextWrapping="Wrap" Margin="2,6,2,2" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
       <Border Height="1" Background="{DynamicResource Accent}" Margin="0,10,0,10"/>
       <DockPanel>

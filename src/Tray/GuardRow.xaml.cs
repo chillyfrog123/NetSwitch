@@ -10,6 +10,7 @@ public partial class GuardRow : UserControl
 {
     internal Guid AdapterId { get; }
     private GuardMode confirmed;
+    private bool recoveryPending;
     internal event Action<Guid, GuardMode>? ChangeRequested;
 
     internal GuardRow(AdapterInfo adapter, bool selected)
@@ -24,7 +25,9 @@ public partial class GuardRow : UserControl
     {
         AdapterName.Text = adapter.Name;
         AutomationProperties.SetName(this, $"Data Guard for {adapter.Name}");
-        Detail.Text = adapter.Guard switch
+        recoveryPending = adapter.GuardRecoveryPending;
+        InternetChoice.IsEnabled = AllChoice.IsEnabled = adapter.CanPair && !recoveryPending;
+        Detail.Text = recoveryPending ? "Restoring adapter · choose Off to retry" : adapter.Guard switch
         {
             GuardMode.AllTraffic => "All traffic blocked",
             GuardMode.InternetOnly when selected => "Internet block paused while selected",
@@ -65,6 +68,6 @@ public partial class GuardRow : UserControl
     {
         // The highlight shows the service-confirmed mode, not a queued or failed action.
         UpdateStops(false);
-        if (desired != confirmed) ChangeRequested?.Invoke(AdapterId, desired);
+        if (desired != confirmed || (desired == GuardMode.Off && recoveryPending)) ChangeRequested?.Invoke(AdapterId, desired);
     }
 }

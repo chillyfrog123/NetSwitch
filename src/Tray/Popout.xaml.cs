@@ -28,17 +28,14 @@ public partial class Popout : Window, IDisposable
     private SettingsWindow? settingsWindow;
     private string shortcutNotice = "";
     private AdapterFilter filter;
-    private AdapterInfo[] visibleAdapters = [];
     private readonly Dictionary<Guid, GuardRow> guardRows = new();
-    private Guid? draftPrimary;
-    private Guid? draftAlternate;
-    private bool updatingChoices;
     private bool guardPending;
-    private bool pairPending;
+    private bool selectionPending;
     private System.Drawing.Point anchor;
 
     internal event Action? ToggleRequested;
-    internal event Action<Guid, Guid>? PairRequested;
+    internal event Action<Guid>? ActivateRequested;
+    internal event Action<Guid[]>? SelectionRequested;
     internal event Action<Guid, GuardMode>? GuardRequested;
     internal event Action? ExitRequested;
 
@@ -53,7 +50,7 @@ public partial class Popout : Window, IDisposable
         SystemEvents.UserPreferenceChanged += ThemeChanged;
         Deactivated += (_, _) =>
         {
-            if (!WiredChoice.IsDropDownOpen && !PhoneChoice.IsDropDownOpen && !FilterChoice.IsDropDownOpen) HidePanel();
+            if (!AdapterChoice.IsDropDownOpen && !FilterChoice.IsDropDownOpen) HidePanel();
         };
         SizeChanged += (_, _) => { if (IsVisible) Position(); };
         PreviewKeyDown += KeyPressed;
@@ -178,7 +175,7 @@ public partial class Popout : Window, IDisposable
         var area = Forms.Screen.FromPoint(anchor).WorkingArea;
         var scale = Native.GetDpiForWindow(hwnd) / 96.0;
         if (scale <= 0) scale = 1;
-        GuardScroll.MaxHeight = Math.Clamp(area.Height / scale - 390, 95, 270);
+        ContentScroll.MaxHeight = Math.Clamp(area.Height / scale - 200, 80, 450);
         var width = (int)Math.Ceiling(ActualWidth * scale);
         var height = (int)Math.Ceiling(ActualHeight * scale);
         int margin = (int)Math.Ceiling(8 * scale);
@@ -195,50 +192,41 @@ public partial class Popout : Window, IDisposable
 
     internal void UpdateNetwork(Snapshot? next)
     {
-        var previous = state;
         state = next;
-        Cards.ItemsSource = TrayState.Cards(next);
-        SwitchButton.IsEnabled = TrayState.CanToggle(next);
-        if (previous is null || previous.Ethernet != next?.Ethernet || previous.Phone != next?.Phone)
+        var cards = TrayState.Cards(next);
+        if (Cards.ItemsSource is not AdapterCard[] current || !cards.SequenceEqual(current))
         {
-            draftPrimary = next?.Ethernet;
-            draftAlternate = next?.Phone;
+            Cards.ItemsSource = cards;
+            SelectedList.ItemsSource = cards;
         }
+        EmptyCards.Text = next is null ? "Service unavailable." : "Add an adapter in settings to start switching.";
+        EmptyCards.Visibility = cards.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SwitchButton.IsEnabled = TrayState.CanToggle(next);
         RefreshAdapters();
     }
 
     private void RefreshAdapters()
     {
-        var list = TrayState.Filter(state, filter);
-        var pairable = list.Where(a => a.CanPair).ToArray();
-        if (!SameChoices(pairable, WiredChoice.ItemsSource as AdapterInfo[]))
+        var choices = TrayState.Candidates(state, filter);
+        if (AdapterChoice.ItemsSource is not AdapterInfo[] current ||
+            !choices.Select(a => (a.Id, a.Name)).SequenceEqual(current.Select(a => (a.Id, a.Name))))
         {
-            updatingChoices = true;
-            WiredChoice.ItemsSource = pairable;
-            PhoneChoice.ItemsSource = pairable;
-            WiredChoice.SelectedValue = draftPrimary;
-            PhoneChoice.SelectedValue = draftAlternate;
-            updatingChoices = false;
+            var choice = AdapterChoice.SelectedValue;
+            AdapterChoice.ItemsSource = choices;
+            AdapterChoice.SelectedValue = choice;
+            if (AdapterChoice.SelectedIndex < 0 && choices.Length > 0) AdapterChoice.SelectedIndex = 0;
         }
-        visibleAdapters = list;
-        RefreshPairButtons();
-        RefreshGuardRows();
+        RefreshSelectionControls();
+        RefreshGuardRows(TrayState.GuardAdapters(state, filter));
     }
 
-    private static bool SameChoices(AdapterInfo[] next, AdapterInfo[]? current) =>
-        current is not null && next.Length == current.Length && next.Zip(current).All(p => p.First.Id == p.Second.Id && p.First.Name == p.Second.Name);
-
-    private void RefreshPairButtons()
+    private void RefreshSelectionControls()
     {
-        SavePair.IsEnabled = !pairPending && WiredChoice.SelectedValue is Guid primary
-            && PhoneChoice.SelectedValue is Guid alternate && TrayState.CanPair(state, primary, alternate);
-        FilterNotice.Text = (draftPrimary is Guid a && a != Guid.Empty && WiredChoice.SelectedValue is null)
-            || (draftAlternate is Guid b && b != Guid.Empty && PhoneChoice.SelectedValue is null)
-            ? "A selected adapter is hidden. Use All adapters."
-            : "Adapter 1 must be connected and not fully blocked.";
+        AddButton.IsEnabled = !selectionPending && AdapterChoice.SelectedValue is Guid;
+        SelectedList.IsEnabled = !selectionPending;
     }
 
-    private void RefreshGuardRows()
+    private void RefreshGuardRows(AdapterInfo[] visibleAdapters)
     {
         // Don't rebuild an unchanged list during status polling: keep keyboard focus and the user's scroll position.
         var ids = visibleAdapters.Select(a => a.Id).ToArray();
@@ -250,14 +238,14 @@ public partial class Popout : Window, IDisposable
             {
                 if (!guardRows.TryGetValue(adapter.Id, out var item))
                 {
-                    item = new GuardRow(adapter, TrayState.Selected(state) == adapter.Id);
+                    item = new GuardRow(adapter, state?.ActiveAdapter == adapter.Id);
                     item.ChangeRequested += GuardChange;
                     guardRows.Add(adapter.Id, item);
                 }
                 GuardRows.Children.Add(item);
             }
         }
-        var active = TrayState.Selected(state);
+        var active = state?.ActiveAdapter;
         foreach (var adapter in visibleAdapters)
             guardRows[adapter.Id].Update(adapter, active == adapter.Id);
         EmptyGuardList.Visibility = visibleAdapters.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -265,34 +253,42 @@ public partial class Popout : Window, IDisposable
 
     private void FilterChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (FilterChoice is null || WiredChoice is null || GuardRows is null || FilterChoice.SelectedIndex < 0) return;
+        if (GuardRows is null || FilterChoice.SelectedIndex < 0) return;
         filter = (AdapterFilter)FilterChoice.SelectedIndex;
         RefreshAdapters();
     }
 
     private void AdapterChoiceChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (updatingChoices || WiredChoice is null || PhoneChoice is null || SavePair is null) return;
-        if (ReferenceEquals(sender, WiredChoice)) draftPrimary = WiredChoice.SelectedValue as Guid?;
-        if (ReferenceEquals(sender, PhoneChoice)) draftAlternate = PhoneChoice.SelectedValue as Guid?;
-        RefreshPairButtons();
+        if (AddButton is not null) RefreshSelectionControls();
     }
 
     private void GuardChange(Guid adapter, GuardMode mode)
     {
         if (guardPending || GuardRequested is null) return;
         guardPending = true;
+        GuardRows.IsEnabled = false;
         ShowNotice("Applying Data Guard…");
         GuardRequested.Invoke(adapter, mode);
     }
 
-    internal void CompleteGuardChange() => guardPending = false;
+    internal void CompleteGuardChange()
+    {
+        guardPending = false;
+        GuardRows.IsEnabled = true;
+    }
+
+    private void ActivateClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: AdapterCard { CanActivate: true } card })
+            ActivateRequested?.Invoke(card.Id);
+    }
 
     private void SwitchClick(object sender, RoutedEventArgs e) => ToggleRequested?.Invoke();
 
     private void SetupClick(object sender, RoutedEventArgs e)
     {
-        if (PairPanel.Visibility == Visibility.Visible) OpenAdvancedSettings();
+        if (ConfigurationPanel.Visibility == Visibility.Visible) OpenAdvancedSettings();
         else OpenSettings();
     }
 
@@ -304,20 +300,14 @@ public partial class Popout : Window, IDisposable
 
     internal void OpenSettings()
     {
-        draftPrimary = state?.Ethernet;
-        draftAlternate = state?.Phone;
-        updatingChoices = true;
-        WiredChoice.SelectedValue = draftPrimary;
-        PhoneChoice.SelectedValue = draftAlternate;
-        updatingChoices = false;
         SetConfigurationView(true);
-        RefreshPairButtons();
         SetupButton.Focus();
     }
 
     private void SetConfigurationView(bool configure, bool animate = true)
     {
-        PairPanel.Visibility = configure ? Visibility.Visible : Visibility.Collapsed;
+        ContentScroll.ScrollToTop();
+        ConfigurationPanel.Visibility = configure ? Visibility.Visible : Visibility.Collapsed;
         QuickPanel.Visibility = configure ? Visibility.Collapsed : Visibility.Visible;
         BackButton.Visibility = configure ? Visibility.Visible : Visibility.Collapsed;
         PanelTitle.Text = configure ? "Configure adapters" : "Quick switch";
@@ -328,7 +318,7 @@ public partial class Popout : Window, IDisposable
         StyleGear(configure, movement);
         if (movement)
         {
-            (configure ? PairPanel : QuickPanel).BeginAnimation(OpacityProperty,
+            (configure ? ConfigurationPanel : QuickPanel).BeginAnimation(OpacityProperty,
                 new DoubleAnimation(0.35, 1, TimeSpan.FromMilliseconds(140)) { FillBehavior = FillBehavior.Stop });
             if (configure)
                 BackButton.BeginAnimation(OpacityProperty,
@@ -378,26 +368,30 @@ public partial class Popout : Window, IDisposable
         HidePanel();
     }
 
-    private void SaveClick(object sender, RoutedEventArgs e)
+    private void AddClick(object sender, RoutedEventArgs e)
     {
-        if (WiredChoice.SelectedValue is not Guid primary || PhoneChoice.SelectedValue is not Guid alternate ||
-            !TrayState.CanPair(state, primary, alternate) || PairRequested is null) return;
-        pairPending = true;
-        RefreshPairButtons();
-        PairRequested.Invoke(primary, alternate);
+        if (state is null || AdapterChoice.SelectedValue is not Guid id || state.SelectedAdapters.Contains(id)) return;
+        ChangeSelection([.. state.SelectedAdapters, id]);
     }
 
-    internal void CompletePairChange()
+    private void RemoveClick(object sender, RoutedEventArgs e)
     {
-        pairPending = false;
-        RefreshPairButtons();
+        if (state is null || sender is not Button { DataContext: AdapterCard card }) return;
+        ChangeSelection(state.SelectedAdapters.Where(id => id != card.Id).ToArray());
     }
 
-    internal void PairCompleted()
+    private void ChangeSelection(Guid[] ids)
     {
-        SetConfigurationView(false);
-        ShowNotice("Adapters paired.");
-        (SwitchButton.IsEnabled ? SwitchButton : SetupButton).Focus();
+        if (selectionPending || SelectionRequested is null) return;
+        selectionPending = true;
+        RefreshSelectionControls();
+        SelectionRequested.Invoke(ids);
+    }
+
+    internal void CompleteSelectionChange()
+    {
+        selectionPending = false;
+        RefreshSelectionControls();
     }
 
     internal void ShowNotice(string message)
@@ -440,7 +434,7 @@ public partial class Popout : Window, IDisposable
         SetBrush("Accent", dark ? "#6CD697" : "#197546");
         SetBrush("Hover", dark ? "#33493C" : "#E6F0E8");
         SetBrush("Alert", dark ? "#FF9D9F" : "#A73741");
-        StyleGear(PairPanel.Visibility == Visibility.Visible, false);
+        StyleGear(ConfigurationPanel.Visibility == Visibility.Visible, false);
         settingsWindow?.UpdateTheme(dark);
     }
 
