@@ -7,6 +7,9 @@ namespace NetSwitch.Service;
 
 internal static class AdapterStatus
 {
+    internal static bool IsCandidate(NetworkInterfaceType type, bool hidden, bool ipv4, bool ipv6) =>
+        !hidden && type != NetworkInterfaceType.Loopback && (ipv4 || ipv6);
+
     internal static AdapterInfo[] Read(Selection? selection, bool verifyPreference = false)
     {
         // WMI's networking providers expose the active policy store and Windows' passive NLM/NCSI status.
@@ -33,11 +36,17 @@ internal static class AdapterStatus
                 if (Convert.ToInt32(Property(row, "State")) != 1 && interfaces.TryGetValue((index, family), out long cost))
                     routes.Add((family, index, cost + Convert.ToInt64(Property(row, "RouteMetric"))));
             });
+            var hidden = new HashSet<Guid>();
             var metadata = new Dictionary<Guid, (string Name, bool Physical)>();
-            Query(services, "SELECT InterfaceGuid,Name,InterfaceDescription,HardwareInterface FROM MSFT_NetAdapter",
+            Query(services, "SELECT InterfaceGuid,Name,InterfaceDescription,HardwareInterface,Hidden FROM MSFT_NetAdapter",
                 row =>
                 {
                     if (!Guid.TryParse((string?)Property(row, "InterfaceGuid"), out Guid id)) return;
+                    if (Property(row, "Hidden") is true)
+                    {
+                        hidden.Add(id);
+                        return;
+                    }
                     string? name = (string?)Property(row, "Name");
                     metadata[id] = (name ?? (string?)Property(row, "InterfaceDescription") ?? id.ToString(),
                         Property(row, "HardwareInterface") is true);
@@ -48,7 +57,9 @@ internal static class AdapterStatus
             var indexById = new Dictionary<Guid, (int V4, int V6)>();
             foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
             {
-                if (!Guid.TryParse(adapter.Id, out var id) || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                if (!Guid.TryParse(adapter.Id, out var id) || !IsCandidate(adapter.NetworkInterfaceType,
+                    hidden.Contains(id), adapter.Supports(NetworkInterfaceComponent.IPv4),
+                    adapter.Supports(NetworkInterfaceComponent.IPv6))) continue;
                 var properties = adapter.GetIPProperties();
                 int ipv4 = adapter.Supports(NetworkInterfaceComponent.IPv4) ? properties.GetIPv4Properties()?.Index ?? -1 : -1;
                 int ipv6 = adapter.Supports(NetworkInterfaceComponent.IPv6) ? properties.GetIPv6Properties()?.Index ?? -1 : -1;
