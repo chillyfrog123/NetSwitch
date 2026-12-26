@@ -1,3 +1,4 @@
+using System.Net.NetworkInformation;
 using System.Net;
 using NetSwitch.Service;
 
@@ -5,6 +6,13 @@ internal static class NetworkChecks
 {
     internal static void Run()
     {
+        if (AdapterStatus.IsCandidate(NetworkInterfaceType.Ethernet, false, false, false) ||
+            AdapterStatus.IsCandidate(NetworkInterfaceType.Ethernet, true, true, true) ||
+            AdapterStatus.IsCandidate(NetworkInterfaceType.Loopback, false, true, true) ||
+            !AdapterStatus.IsCandidate(NetworkInterfaceType.Wireless80211, false, true, false) ||
+            !AdapterStatus.IsCandidate(NetworkInterfaceType.Tunnel, false, false, true))
+            throw new Exception("Adapter picker visibility regression.");
+
         // A detached phone can disappear from IP Helper before reconciliation runs.
         if (NetworkInterfaces.Lookup(Guid.NewGuid()) != null)
             throw new Exception("Windows resolved an unregistered adapter GUID.");
